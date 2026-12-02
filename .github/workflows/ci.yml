@@ -97,6 +97,11 @@ jobs:
       - name: Test next-release.mjs
         run: node --test scripts/next-release.test.mjs
 
+      # The actor gate and SHA pin in reusable-claude.yml (issue #73). The test
+      # evaluates the job's if: expression against event payloads.
+      - name: Test reusable-claude gate
+        run: node --test scripts/reusable-claude-gate.test.mjs
+
       # The public-bundle scripts (classification reader first; builder and
       # privacy check follow). node:test, no dependencies. A glob, because
       # Node 22 treats a bare directory argument as a file to run.

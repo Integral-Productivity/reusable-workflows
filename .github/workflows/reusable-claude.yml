@@ -1,6 +1,6 @@
 # Reusable Claude on-demand bot workflow.
 #
-# Runs `anthropics/claude-code-action@v1` so a maintainer can summon Claude in
+# Runs `anthropics/claude-code-action` (v1, pinned by SHA) so a maintainer can summon Claude in
 # an issue, PR review, or comment by writing `@claude ...`. The reusable
 # centralizes the action version, permissions, and `claude_args` configuration
 # so every consumer repo behaves consistently.
@@ -109,6 +109,33 @@ permissions:
 jobs:
   claude:
     name: Claude
+    # Actor gate (issue #73). On a public repo anyone can write `@claude`, and
+    # this job receives CLAUDE_CODE_OAUTH_TOKEN. claude-code-action refuses an
+    # actor without write access, but only after the job has started on a
+    # runner that holds the token. This condition stops the job before it
+    # starts. A reusable's `github` context is the caller's, so
+    # `github.event` here is the triggering event's payload.
+    #
+    # - Comments and reviews: the commenter's `author_association` must be
+    #   OWNER, MEMBER or COLLABORATOR.
+    # - `issues`: the issue author's `author_association` must be one of those,
+    #   OR the action is `assigned` — assigning needs triage access, so the
+    #   assigner is already trusted even when the issue came from outside.
+    # - Caveat: a member whose org membership is private can report
+    #   CONTRIBUTOR, not MEMBER, and is refused here. Make the membership
+    #   public, or add the person as a repo collaborator.
+    #
+    # This repeats the @claude mention check from the caller gate, so a caller
+    # that forgets its own `if:` still does not run on every comment.
+    if: |
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') &&
+        (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude') &&
+        (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude') &&
+        (github.event.review.author_association == 'OWNER' || github.event.review.author_association == 'MEMBER' || github.event.review.author_association == 'COLLABORATOR')) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) &&
+        (github.event.action == 'assigned' || github.event.issue.author_association == 'OWNER' || github.event.issue.author_association == 'MEMBER' || github.event.issue.author_association == 'COLLABORATOR'))
     runs-on: ubuntu-latest
     steps:
       - name: Verify CLAUDE_CODE_OAUTH_TOKEN is configured
@@ -139,7 +166,9 @@ jobs:
       - name: Run Claude Code
         id: claude
         if: steps.creds.outputs.ready == 'true'
-        uses: anthropics/claude-code-action@v1
+        # Pinned by commit SHA (issue #73): the `v1` tag is mutable, and this
+        # step holds CLAUDE_CODE_OAUTH_TOKEN. Bump SHA and comment together.
+        uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           additional_permissions: ${{ inputs.additional-permissions }}
