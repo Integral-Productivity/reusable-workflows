@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 // Reads a plugin repo's distribution classification, `.github/plugin-distribution.yml`,
-// and decides whether a tagged release may be copied to a public catalog.
+// and decides whether a tagged release may be copied to a catalog.
 //
-// Fails closed: the answer is `public` only when the file at the tagged commit
-// AND the file at the default branch's HEAD both parse and both declare
-// `classification: public` with an owner, an ISO review date and a catalog.
+// Fails closed: the answer is `public` (copy to a public catalog, `core` or
+// `labs`) or `internal` (copy to marketplace-internal, `catalog: internal`,
+// RWF-007) only when the file at the tagged commit AND the file at the default
+// branch's HEAD both parse and both declare that same classification with an
+// owner, an ISO review date and a catalog of that class.
 // Every other case is `private`, with one reason:
 //
 //   missing           no file at the tagged commit
 //   unreadable        the file is not the YAML subset below
-//   incomplete        public, but owner, reviewed or catalog is absent
+//   incomplete        public or internal, but owner, reviewed or catalog is absent
 //   invalid           a value is outside the vocabulary, or a key is unknown
 //   declared-private  the file says private
-//   reclassified      public at the tag, but not public at the default branch
+//   reclassified      public or internal at the tag, but not the same class at
+//                     the default branch
 //
 // The file sits under .github/, which the bundle never copies, so it cannot ship.
 //
@@ -31,6 +34,8 @@ import { fileURLToPath } from 'node:url';
 
 export const FILE_PATH = '.github/plugin-distribution.yml';
 export const CATALOGS = ['core', 'labs'];
+export const INTERNAL_CATALOGS = ['internal'];
+const CLASS_CATALOGS = { public: CATALOGS, internal: INTERNAL_CATALOGS };
 const KEYS = ['classification', 'owner', 'reviewed', 'catalog', 'include'];
 
 function scalar(raw) {
@@ -97,19 +102,21 @@ export function evaluate(text) {
   if (Object.keys(d).some((k) => !KEYS.includes(k))) return priv('invalid');
   if (d.classification === 'private') return priv('declared-private');
   if (d.classification === undefined || d.classification === '') return priv('incomplete');
-  if (d.classification !== 'public') return priv('invalid');
+  const catalogs = Object.hasOwn(CLASS_CATALOGS, d.classification) ? CLASS_CATALOGS[d.classification] : null;
+  if (!catalogs) return priv('invalid');
   if (!d.owner || !d.reviewed || !d.catalog) return priv('incomplete');
-  if (!isIsoDate(d.reviewed) || !CATALOGS.includes(d.catalog)) return priv('invalid');
+  if (!isIsoDate(d.reviewed) || !catalogs.includes(d.catalog)) return priv('invalid');
   const include = d.include ?? [];
   if (!Array.isArray(include) || !include.every(isSafeInclude)) return priv('invalid');
-  return { classification: 'public', reason: 'public', owner: d.owner, reviewed: d.reviewed, catalog: d.catalog, include };
+  const c = d.classification;
+  return { classification: c, reason: c, owner: d.owner, reviewed: d.reviewed, catalog: d.catalog, include };
 }
 
 export function classify({ atTag, atHead }) {
   const tag = evaluate(atTag);
-  if (tag.classification !== 'public') return tag;
+  if (tag.classification === 'private') return tag;
   const head = evaluate(atHead);
-  if (head.classification !== 'public') return priv('reclassified');
+  if (head.classification !== tag.classification) return priv('reclassified');
   return tag;
 }
 

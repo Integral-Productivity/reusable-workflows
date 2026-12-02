@@ -154,3 +154,36 @@ test('CLI reads both trees from git and prints JSON', () => {
   assert.equal(run('v1.0.0', 'main').reason, 'reclassified');
   assert.equal(run('v9.9.9', 'main').reason, 'missing');
 });
+
+// RWF-007: the internal class publishes a copy to marketplace-internal.
+test('internal with catalog internal on both trees: internal', () => {
+  const f = file({ classification: 'internal', catalog: 'internal' });
+  const r = classify({ atTag: f, atHead: f });
+  assert.equal(r.classification, 'internal');
+  assert.equal(r.reason, 'internal');
+  assert.equal(r.catalog, 'internal');
+  assert.equal(r.owner, 'Product Engineering');
+  assert.deepEqual(r.include, []);
+});
+
+test('internal without owner, reviewed or catalog: incomplete', () => {
+  assert.equal(evaluate(file({ classification: 'internal', catalog: 'internal', owner: null })).reason, 'incomplete');
+  assert.equal(evaluate(file({ classification: 'internal', catalog: 'internal', reviewed: null })).reason, 'incomplete');
+  assert.equal(evaluate(file({ classification: 'internal', catalog: null })).reason, 'incomplete');
+});
+
+test('internal and public catalogs do not mix: invalid', () => {
+  assert.equal(evaluate(file({ classification: 'internal', catalog: 'core' })).reason, 'invalid');
+  assert.equal(evaluate(file({ classification: 'public', catalog: 'internal' })).reason, 'invalid');
+});
+
+test('a class change between tag and default branch: reclassified, no copy', () => {
+  const internal = file({ classification: 'internal', catalog: 'internal' });
+  assert.equal(classify({ atTag: internal, atHead: file() }).reason, 'reclassified');
+  assert.equal(classify({ atTag: file(), atHead: internal }).reason, 'reclassified');
+  assert.equal(classify({ atTag: internal, atHead: file({ classification: 'private' }) }).classification, 'private');
+});
+
+test('an inherited property name as classification: invalid, not a crash', () => {
+  assert.equal(evaluate(file({ classification: 'constructor' })).reason, 'invalid');
+});

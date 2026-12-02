@@ -11,9 +11,10 @@
 # have no receipt. They only warn, and never fail the check.
 #
 # The private catalogs (marketplace-internal, marketplace-labs) call it with
-# `catalog: private`. They list source repos, not folders, so the audit
-# mostly warns, but a `./plugins/` folder added there must still carry a
-# receipt. The reclassify job never runs for them: they are not public.
+# `catalog: private`. Their cross-repo entries only warn. Every `./plugins/`
+# folder must carry a passing receipt: marketplace-internal holds receipted
+# copies of plugins classified `internal` (RWF-007). The reclassify job never
+# runs for them: they are not public.
 #
 # A thin caller in each public catalog repo:
 #

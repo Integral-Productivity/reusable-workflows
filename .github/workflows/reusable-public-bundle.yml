@@ -1,5 +1,11 @@
 # Reusable public-bundle workflow: publish a public copy of a private plugin.
 #
+# Also publishes INTERNAL copies (RWF-007): a plugin classified `internal`
+# (`catalog: internal`) gets a receipted copy in the org-only catalog
+# marketplace-internal, so the claude.ai account can load it. Internal copies
+# run the privacy check in `internal` mode: secrets (L1) block, the other
+# layers only warn. Plugin repos use the same thin caller below.
+#
 # On a release tag of a plugin classified `public`, this builds an allowlisted
 # copy of the release, runs the privacy check on it inside the PRIVATE source
 # repo's run, and only then opens a pull request that puts the copy into a
@@ -64,6 +70,10 @@
 # A held copy never blocks the private release: this runs beside
 # promote-stable.yml, not before it (plan R11).
 #
+# For an internal plugin, the stale-folder scan below still covers only the
+# two public catalogs (it clones them without a token). An internal copy that
+# should go away is removed from marketplace-internal by hand for now.
+#
 # Inputs
 # ------
 #   tag          Release tag for a manual run. A tag push uses its own tag; a
@@ -83,7 +93,8 @@
 #                               (ADR-064 / ADR-045). Not needed for a dry run.
 #   PUBLIC_BUNDLE_DENYLIST      hashed name denylist from denylist-build.mjs
 #   PUBLIC_BUNDLE_DENYLIST_KEY  the HMAC key it was built with
-# A missing denylist or key holds the copy (plan AE4); it never passes.
+# A missing denylist or key holds a public copy (plan AE4); it never passes.
+# For an internal copy it is a warning (RWF-007).
 #
 # Permissions the caller must grant: contents: read and issues: write (the
 # report job opens the issue with GITHUB_TOKEN). Every write to a catalog uses
@@ -120,9 +131,10 @@ permissions:
 
 env:
   CATALOG_OWNER: Integral-Productivity
-  # catalog value in plugin-distribution.yml -> public catalog repo
+  # catalog value in plugin-distribution.yml -> catalog repo
   CATALOG_CORE: marketplace
   CATALOG_LABS: marketplace-labs-public
+  CATALOG_INTERNAL: marketplace-internal
 
 jobs:
   prepare:
@@ -208,6 +220,7 @@ jobs:
           case "$catalog" in
             core) repo="$CATALOG_CORE" ;;
             labs) repo="$CATALOG_LABS" ;;
+            internal) repo="$CATALOG_INTERNAL" ;;
             *) repo="" ;;
           esac
           echo "Classification: $c ($(jq -r .reason "$RUNNER_TEMP/classification.json")), catalog: ${catalog:-none}"
@@ -218,9 +231,10 @@ jobs:
             echo "include=$(jq -c '.include // []' "$RUNNER_TEMP/classification.json")"
           } >> "$GITHUB_OUTPUT"
 
-      # Folders this repo published that should not stay: every folder when the
-      # plugin is not public, and folders in a catalog other than the target.
-      # The catalogs are public, so a clone needs no token.
+      # Folders this repo published that should not stay in a public catalog:
+      # every folder when the plugin is not public, and folders in a catalog
+      # other than the target. The catalogs are public, so a clone needs no
+      # token. marketplace-internal is not scanned (RWF-007).
       - name: Find folders to remove from public catalogs
         id: stale
         env:
@@ -241,9 +255,9 @@ jobs:
           echo "To remove: $stale"
           echo "stale=$stale" >> "$GITHUB_OUTPUT"
 
-      - name: Build the public copy
+      - name: Build the copy
         id: build
-        if: steps.classify.outputs.classification == 'public' && steps.resolve.outputs.tag != ''
+        if: (steps.classify.outputs.classification == 'public' || steps.classify.outputs.classification == 'internal') && steps.resolve.outputs.tag != ''
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
           INCLUDE: ${{ steps.classify.outputs.include }}
@@ -292,10 +306,12 @@ jobs:
         env:
           PUBLIC_BUNDLE_DENYLIST: ${{ secrets.PUBLIC_BUNDLE_DENYLIST }}
           PUBLIC_BUNDLE_DENYLIST_KEY: ${{ secrets.PUBLIC_BUNDLE_DENYLIST_KEY }}
+          # public or internal; the build step runs only for these two.
+          MODE: ${{ steps.classify.outputs.classification }}
         run: |
           set -euo pipefail
           status=0
-          node rw/scripts/public-bundle/check.mjs bundle --gitleaks "$RUNNER_TEMP/gitleaks" > "$RUNNER_TEMP/check.txt" || status=$?
+          node rw/scripts/public-bundle/check.mjs bundle --gitleaks "$RUNNER_TEMP/gitleaks" --mode "$MODE" > "$RUNNER_TEMP/check.txt" || status=$?
           if [ "$status" -gt 1 ]; then echo "::error::check.mjs exited $status." >&2; exit 1; fi
           cat "$RUNNER_TEMP/check.txt"
           if [ "$status" -eq 0 ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
@@ -311,7 +327,7 @@ jobs:
         run: |
           set -euo pipefail
           findings=""
-          if [ "$CLASSIFICATION" != public ] || [ -z "$TAG" ]; then
+          if { [ "$CLASSIFICATION" != public ] && [ "$CLASSIFICATION" != internal ]; } || [ -z "$TAG" ]; then
             action=none; reason="not publishing: $(jq -r .reason "$RUNNER_TEMP/classification.json")${TAG:+, tag $TAG}"
           elif [ "$BUILD_OK" != true ]; then
             action=held; reason="build failed: $(jq -r '.reason + (if .detail then " (" + .detail + ")" else "" end)' "$RUNNER_TEMP/build.json")"
@@ -418,7 +434,7 @@ jobs:
           name: public-bundle
           path: bundle
 
-      # One literal checkout per catalog: the job can write to these two repos
+      # One literal checkout per catalog: the job can write to these three repos
       # and no other, whatever the classification file says.
       - name: Checkout the core catalog
         if: needs.prepare.outputs.catalog-repo == 'marketplace'
@@ -438,6 +454,15 @@ jobs:
           path: catalog
           fetch-depth: 0
 
+      - name: Checkout the internal catalog
+        if: needs.prepare.outputs.catalog-repo == 'marketplace-internal'
+        uses: actions/checkout@v6
+        with:
+          repository: Integral-Productivity/marketplace-internal
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          path: catalog
+          fetch-depth: 0
+
       - name: Apply, push and wait for the merge
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -450,8 +475,10 @@ jobs:
           TAG_TIME: ${{ needs.prepare.outputs.tag-time }}
           CHECK_VERSION: ${{ needs.prepare.outputs.check-version }}
           CATALOG_REPO: ${{ env.CATALOG_OWNER }}/${{ needs.prepare.outputs.catalog-repo }}
+          INTERNAL: ${{ needs.prepare.outputs.catalog-repo == 'marketplace-internal' }}
         run: |
           set -euo pipefail
+          if [ "$INTERNAL" = true ]; then kind=Internal; else kind=Public; fi
           publish="$GITHUB_WORKSPACE/rw/scripts/public-bundle/publish.mjs"
           cd catalog
           # actions/checkout leaves the default branch checked out.
@@ -493,7 +520,7 @@ jobs:
 
           commit_and_push() {
             git switch --quiet -C "$branch"
-            git commit --quiet -m "$title" -m "Public copy of ${GITHUB_REPOSITORY} ${TAG} (${COMMIT}), checked by reusable-workflows ${CHECK_VERSION}."
+            git commit --quiet -m "$title" -m "${kind} copy of ${GITHUB_REPOSITORY} ${TAG} (${COMMIT}), checked by reusable-workflows ${CHECK_VERSION}."
             git push --quiet --force origin "$branch"
           }
           commit_and_push
@@ -501,13 +528,18 @@ jobs:
           pr="$(gh pr list --repo "$CATALOG_REPO" --head "$branch" --state open --json url --jq '.[0].url // ""')"
           if [ -z "$pr" ]; then
             {
-              echo "Publishes the public copy of \`${GITHUB_REPOSITORY}\` ${TAG}."
+              echo "Publishes the ${kind,,} copy of \`${GITHUB_REPOSITORY}\` ${TAG}."
               echo
               echo "- Source commit: \`${COMMIT}\`"
-              echo "- Privacy check: passed (reusable-workflows \`${CHECK_VERSION}\`)"
+              echo "- Privacy check: passed, ${kind,,} mode (reusable-workflows \`${CHECK_VERSION}\`)"
               echo "- Receipt: \`plugins/${NAME}/.publish-receipt.json\`"
+              if [ "$(jq -r .replaced "$RUNNER_TEMP/apply.json")" = true ]; then
+                echo "- Replaces the cross-repo entry \`${NAME}\` from the same repo; the plugin id does not change."
+              fi
               echo
-              if [ "$first" = true ]; then
+              if [ "$first" = true ] && [ "$INTERNAL" = true ]; then
+                echo "**First publish of this plugin.** This branch does not auto-merge. Review every file before you merge: once merged, org members can read it in this repo's history."
+              elif [ "$first" = true ]; then
                 echo "**First publish of this plugin.** This branch does not auto-merge. Review every file before you merge: once merged, the content stays in this public repo's history."
               else
                 echo "Opened by the publish workflow. Auto-Merge merges it when the required checks pass."
