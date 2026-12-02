@@ -12,9 +12,18 @@
 // directory, a symlink, and a gitleaks run that does not complete. A finding
 // names file, line, layer and a fixed detail, never the matched text.
 //
-// Usage: node check.mjs <copy-dir> [--gitleaks <path-to-gitleaks>]
+// Modes (RWF-007):
+//   public    (default) every layer fails, as above.
+//   internal  for a copy to marketplace-internal, which only org members see.
+//             L1 still fails. L2 to L5 findings become warnings, and a missing,
+//             unparseable or stale denylist is one L3 warning and skips L3.
+//             An unreadable file, a symlink or a gitleaks run that does not
+//             complete still fails.
+//
+// Usage: node check.mjs <copy-dir> [--gitleaks <path-to-gitleaks>] [--mode public|internal]
 //   Reads PUBLIC_BUNDLE_DENYLIST and PUBLIC_BUNDLE_DENYLIST_KEY from the
-//   environment. Exit 0 = pass, 1 = fail.
+//   environment. Prints each finding, then each warning as `WARN <finding>`,
+//   then PASS or FAIL as the last line. Exit 0 = pass, 1 = fail.
 
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { CONFIDENTIAL_MARKERS, locatorsIn, personalEmailIn, phoneIn, SECRET_PATTERNS, windowHashes } from './patterns.mjs';
 
 export const DENYLIST_MAX_AGE_DAYS = 30;
+export const MODES = ['public', 'internal'];
 
 class InputUnavailable extends Error {}
 
@@ -98,15 +108,27 @@ function runGitleaks(bin, root) {
   }
 }
 
-export function check(root, { denylist, key, now = new Date(), gitleaks } = {}) {
+export function check(root, { denylist, key, now = new Date(), gitleaks, mode = 'public' } = {}) {
+  const warnings = [];
+  const failed = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}), findings: [], warnings });
   try {
-    const list = loadDenylist(denylist, key, now);
-    if (list.stale) return { ok: false, reason: 'denylist-stale', findings: [] };
+    if (!MODES.includes(mode)) throw new InputUnavailable(`unknown mode ${mode}`);
+    const internal = mode === 'internal';
+    let list;
+    try {
+      list = loadDenylist(denylist, key, now);
+    } catch (e) {
+      if (!internal || !(e instanceof InputUnavailable)) throw e;
+      list = { unavailable: e.message };
+    }
+    if (list.stale && !internal) return failed('denylist-stale');
+    if (list.stale) list = { unavailable: 'the denylist is stale' };
+    if (list.unavailable) warnings.push({ file: '-', line: 0, layer: 'L3', detail: `denylist skipped: ${list.unavailable}` });
     let files;
     try {
       files = walk(root);
     } catch (e) {
-      if (e.symlink) return { ok: false, reason: 'symlink', detail: e.message, findings: [] };
+      if (e.symlink) return failed('symlink', e.message);
       throw new InputUnavailable('the copy directory is unreadable');
     }
     const findings = [];
@@ -115,11 +137,12 @@ export function check(root, { denylist, key, now = new Date(), gitleaks } = {}) 
       const k = `${f.file}\0${f.line}\0${f.layer}\0${f.detail}`;
       if (seen.has(k)) return;
       seen.add(k);
-      findings.push(f);
+      (internal && f.layer !== 'L1' ? warnings : findings).push(f);
     };
+    const denied = (text) => (list.index ? denylistHits(text, key, list.index) : []);
     for (const full of files) {
       const file = relative(root, full).split(sep).join('/');
-      for (const n of denylistHits(file, key, list.index)) add({ file, line: 0, layer: 'L3', detail: `denylist entry #${n} (in path)` });
+      for (const n of denied(file)) add({ file, line: 0, layer: 'L3', detail: `denylist entry #${n} (in path)` });
       let buf;
       try {
         buf = readFileSync(full);
@@ -132,32 +155,35 @@ export function check(root, { denylist, key, now = new Date(), gitleaks } = {}) 
         for (const [name, re] of SECRET_PATTERNS) if (re.test(line)) add({ ...at, layer: 'L1', detail: `secret pattern ${name}` });
         if (personalEmailIn(line)) add({ ...at, layer: 'L2', detail: 'email address' });
         if (phoneIn(line)) add({ ...at, layer: 'L2', detail: 'phone number' });
-        for (const n of denylistHits(line, key, list.index)) add({ ...at, layer: 'L3', detail: `denylist entry #${n}` });
+        for (const n of denied(line)) add({ ...at, layer: 'L3', detail: `denylist entry #${n}` });
         for (const name of locatorsIn(line)) add({ ...at, layer: 'L4', detail: name });
         if (CONFIDENTIAL_MARKERS.some((re) => re.test(line))) add({ ...at, layer: 'L5', detail: 'confidential marker' });
       });
     }
     if (gitleaks) for (const f of runGitleaks(gitleaks, root)) add(f);
-    return findings.length ? { ok: false, reason: 'findings', findings } : { ok: true, findings };
+    return findings.length ? { ok: false, reason: 'findings', findings, warnings } : { ok: true, findings, warnings };
   } catch (e) {
-    if (e instanceof InputUnavailable) return { ok: false, reason: 'input-unavailable', detail: e.message, findings: [] };
-    return { ok: false, reason: 'input-unavailable', detail: 'the check failed unexpectedly', findings: [] };
+    if (e instanceof InputUnavailable) return failed('input-unavailable', e.message);
+    return failed('input-unavailable', 'the check failed unexpectedly');
   }
 }
 
 function main(argv) {
   const root = argv[0];
   const gi = argv.indexOf('--gitleaks');
+  const mi = argv.indexOf('--mode');
   if (!root || root.startsWith('--')) {
-    process.stderr.write('usage: check.mjs <copy-dir> [--gitleaks <path>]\n');
+    process.stderr.write('usage: check.mjs <copy-dir> [--gitleaks <path>] [--mode public|internal]\n');
     return 2;
   }
   const r = check(root, {
     denylist: process.env.PUBLIC_BUNDLE_DENYLIST,
     key: process.env.PUBLIC_BUNDLE_DENYLIST_KEY,
     gitleaks: gi === -1 ? undefined : argv[gi + 1],
+    mode: mi === -1 ? 'public' : argv[mi + 1],
   });
   for (const f of r.findings) process.stdout.write(`${f.file}:${f.line} ${f.layer} ${f.detail}\n`);
+  for (const f of r.warnings) process.stdout.write(`WARN ${f.file}:${f.line} ${f.layer} ${f.detail}\n`);
   process.stdout.write(r.ok ? 'PASS\n' : `FAIL ${r.reason}${r.detail ? `: ${r.detail}` : ''}\n`);
   return r.ok ? 0 : 1;
 }

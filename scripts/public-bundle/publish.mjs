@@ -21,7 +21,13 @@
 //   manifest-missing / manifest-unreadable  the copy has no readable plugin.json
 //   name-invalid      plugin.json's name is not a safe folder name
 //   version-mismatch  the tag is not v<plugin.json version>
+//   name-taken        the catalog lists this name with a source from another repo
 //   catalog-invalid   catalog.mjs cannot regenerate the catalog with this folder
+//
+// An entry of the same name whose source is the same repo (a `github`,
+// `git-subdir` or `url` source) is replaced by the folder entry, so a private
+// plugin that moves from a cross-repo entry to a copy keeps its name and id and
+// is never listed twice (RWF-007). The result says `replaced: true`.
 //
 // Usage:
 //   node publish.mjs apply --catalog <dir> --copy <dir> --source-repo <owner/name>
@@ -35,12 +41,20 @@ import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CATALOG_PATH, FOLDER_ROOT, NAME, write as writeCatalog } from './catalog.mjs';
+import { CATALOG_PATH, FOLDER_ROOT, isFolderEntry, NAME, render, write as writeCatalog } from './catalog.mjs';
 
 export const RECEIPT = '.publish-receipt.json';
 const FIELDS = ['sourceRepo', 'tag', 'commit', 'tagTime', 'checkVersion'];
 
 const fail = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}) });
+
+// The `owner/name` a cross-repo source points at, in lower case, or null.
+export function sourceRepoOf(source) {
+  if (!source || typeof source !== 'object') return null;
+  if (typeof source.repo === 'string') return source.repo.toLowerCase();
+  const m = typeof source.url === 'string' && source.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i);
+  return m ? m[1].toLowerCase() : null;
+}
 
 function listFiles(root) {
   const files = [];
@@ -102,6 +116,18 @@ export function apply(catalog, copy, meta) {
   const firstPublish = !existsSync(folder);
   const hadRoot = existsSync(join(catalog, FOLDER_ROOT));
   const catalogBefore = readFileSync(join(catalog, CATALOG_PATH), 'utf8');
+  let current;
+  try {
+    current = JSON.parse(catalogBefore);
+  } catch {
+    return fail('catalog-invalid', `${CATALOG_PATH} is not valid JSON`);
+  }
+  const entries = Array.isArray(current.plugins) ? current.plugins : [];
+  const same = entries.find((e) => e?.name === name && !isFolderEntry(e));
+  if (same && sourceRepoOf(same.source) !== meta.sourceRepo.toLowerCase()) {
+    return fail('name-taken', `"${name}" is listed with a source from another repo`);
+  }
+  if (same) writeFileSync(join(catalog, CATALOG_PATH), render({ ...current, plugins: entries.filter((e) => e !== same) }));
   const backup = firstPublish ? null : join(mkdtempSync(join(tmpdir(), 'publish-backup-')), name);
   if (backup) renameSync(folder, backup);
   cpSync(copy, folder, { recursive: true });
@@ -123,7 +149,7 @@ export function apply(catalog, copy, meta) {
   });
   if (backup) rmSync(backup, { recursive: true, force: true });
   if (failed) return failed;
-  return { ok: true, name, version, firstPublish };
+  return { ok: true, name, version, firstPublish, replaced: Boolean(same) };
 }
 
 export function remove(catalog, name) {

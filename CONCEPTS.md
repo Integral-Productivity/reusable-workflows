@@ -15,6 +15,9 @@ A pull request label that is the human escape hatch for opting a specific PR out
 ### Public bundle
 The allowlisted copy of one tagged release of a private plugin repo, holding only the files Claude needs to install and run the plugin, which is what a public catalog receives in place of the private source. It is built from the release's tree with no history, and it exists only when the plugin's classification is public both at the tag and on the default branch.
 
+### Internal copy
+A copy of one tagged release of a plugin classified internal, built and receipted the same way as a public bundle, that goes to the org-only catalog marketplace-internal instead of a public catalog. Its privacy check blocks only on secrets and reports the other layers as warnings, because only org members can read that catalog (RWF-007).
+
 ### Privacy check
 The fail-closed scan that a public bundle must pass before it leaves the private repo, looking for secrets, personal data, Client names, internal locators and confidential markers. It reports where a finding is and which kind it is, never the matched text, and it fails when any input it needs is missing or out of date rather than passing on partial evidence.
 

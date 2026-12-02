@@ -199,3 +199,59 @@ test('CLI reads secrets from env, prints the report and exits 1 on findings', ()
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /input-unavailable/);
 });
+
+// RWF-007, decision 3: internal mode blocks on L1 only.
+const internal = (o = {}) => opts({ mode: 'internal', ...o });
+
+test('internal mode: a Client name, an email, a locator and a marker are warnings, and the copy passes', () => {
+  const r = check(
+    clean({
+      'README.md': 'Prepared for Demo Client.\nCall (415) 555-0134 today\nSpec: https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit\nCONFIDENTIAL\n',
+    }),
+    internal(),
+  );
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.findings, []);
+  assert.deepEqual([...new Set(r.warnings.map((w) => w.layer))].sort(), ['L2', 'L3', 'L4', 'L5']);
+});
+
+test('internal mode: a secret still fails on L1', () => {
+  const key = ['AKIA', 'Z7Q3', 'X2M9', 'P4L8', 'K6N5'].join('');
+  const r = check(clean({ 'README.md': `aws_access_key_id = ${key}\nPrepared for Demo Client.\n` }), internal());
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'findings');
+  assert.deepEqual(layers(r), ['L1']);
+  assert.deepEqual(r.warnings.map((w) => w.layer), ['L3']);
+});
+
+test('internal mode: gitleaks findings still fail', () => {
+  assert.equal(check(clean(), internal({ gitleaks: fakeGitleaks('finding') })).ok, false);
+});
+
+test('internal mode: a missing or stale denylist is a warning, not a failure', () => {
+  for (const o of [{ denylist: undefined }, { key: '' }, { denylist: denylist('2026-09-01') }]) {
+    const r = check(clean(), internal(o));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.warnings[0].layer, 'L3');
+  }
+});
+
+test('public mode is the default and reports no warnings', () => {
+  assert.deepEqual(check(clean(), opts()).warnings, []);
+});
+
+test('an unknown mode fails input-unavailable', () => {
+  assert.equal(check(clean(), opts({ mode: 'secret' })).reason, 'input-unavailable');
+});
+
+test('CLI --mode internal prints WARN lines and ends with PASS', () => {
+  const dir = clean({ 'README.md': 'Prepared for Demo Client.\n' });
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./check.mjs', import.meta.url)), dir, '--mode', 'internal'], {
+    encoding: 'utf8',
+    env: { ...process.env, PUBLIC_BUNDLE_DENYLIST: denylist(new Date().toISOString().slice(0, 10)), PUBLIC_BUNDLE_DENYLIST_KEY: KEY },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.match(lines[0], /^WARN README\.md:1 L3 denylist entry #1$/);
+  assert.equal(lines.at(-1), 'PASS');
+});

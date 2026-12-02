@@ -94,14 +94,13 @@ test('a plugin name that is not a safe folder name fails', () => {
   assert.equal(existsSync(join(cat, 'plugins')), false);
 });
 
-test('a copy whose name is already a non-folder entry fails and leaves the catalog as it was', () => {
+test('a copy whose name is listed from another repo fails name-taken and leaves the catalog as it was', () => {
   const kept = [{ name: 'demo', source: { source: 'github', repo: 'demo/demo', ref: 'stable' } }];
   const cat = catalog(kept);
   const before = read(cat, '.claude-plugin/marketplace.json');
   const r = apply(cat, plugin(), META);
   assert.equal(r.ok, false);
-  assert.equal(r.reason, 'catalog-invalid');
-  assert.match(r.detail, /already listed with another source/);
+  assert.equal(r.reason, 'name-taken');
   assert.equal(read(cat, '.claude-plugin/marketplace.json'), before);
   assert.equal(existsSync(join(cat, 'plugins/demo')), false);
 });
@@ -151,4 +150,41 @@ test('foldersFromSource finds folders by the source repo in their receipt', () =
   assert.deepEqual(foldersFromSource(cat, 'Integral-Productivity/demo-claude-plugin'), ['demo']);
   assert.deepEqual(foldersFromSource(cat, 'integral-productivity/OTHER-claude-plugin'), ['demo-two']);
   assert.deepEqual(foldersFromSource(catalog(), 'Integral-Productivity/demo-claude-plugin'), []);
+});
+
+// RWF-007, decision 5: a first copy replaces the cross-repo entry of its own repo.
+test('a cross-repo entry for the same source repo is replaced by the folder entry', () => {
+  const other = { name: 'other', source: { source: 'github', repo: 'Integral-Productivity/other-claude-plugin', ref: 'stable' } };
+  const cat = catalog([
+    { name: 'demo', source: { source: 'github', repo: 'integral-productivity/demo-claude-plugin', ref: 'stable' } },
+    other,
+  ]);
+  const r = apply(cat, plugin(), META);
+  assert.equal(r.ok, true);
+  assert.equal(r.replaced, true);
+  const plugins = JSON.parse(read(cat, '.claude-plugin/marketplace.json')).plugins;
+  assert.deepEqual(plugins.map((p) => [p.name, typeof p.source === 'string' ? p.source : p.source.source]), [
+    ['other', 'github'],
+    ['demo', './plugins/demo'],
+  ]);
+});
+
+test('a git-subdir or url entry for the same source repo is also replaced', () => {
+  for (const source of [
+    { source: 'git-subdir', url: 'https://github.com/Integral-Productivity/demo-claude-plugin.git', path: 'plugins/demo', ref: 'stable' },
+    { source: 'url', url: 'https://github.com/Integral-Productivity/demo-claude-plugin' },
+  ]) {
+    const cat = catalog([{ name: 'demo', source }]);
+    const r = apply(cat, plugin(), META);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.replaced, true);
+  }
+});
+
+test('a later publish over an existing folder reports replaced false', () => {
+  const cat = catalog();
+  apply(cat, plugin(), META);
+  const r = apply(cat, plugin(), META);
+  assert.equal(r.ok, true);
+  assert.equal(r.replaced, false);
 });
