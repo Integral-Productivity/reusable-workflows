@@ -127,6 +127,19 @@ name: Reusable Auto-Merge
 
 on:
   workflow_call:
+    inputs:
+      allowed-authors:
+        description: >-
+          Optional comma-separated GitHub logins (issue #71). When set, the
+          claude/* path queues only PRs opened by a listed login; others get a
+          ::notice:: and are left for a human. Gated on the PR opener
+          (github.event.pull_request.user.login), which GitHub authenticates,
+          never on git commit author, which is free text. Empty (default)
+          keeps the branch-name-only behaviour. Dependabot and release-please
+          paths are unaffected.
+        required: false
+        type: string
+        default: ''
     secrets:
       OP_AUTOMERGE_PUBLIC_TOKEN:
         description: 'Scoped 1Password service-account token, read-only on the ip-automation-public vault (which holds ONLY the ip-automerge PEM) per ADR-045 / ip-bots#207. Declared required:false so a missing token degrades gracefully instead of a 0-second startup_failure; the PEM read fails closed.'
@@ -296,6 +309,32 @@ jobs:
     # why the exclusion is needed.
     if: startsWith(github.head_ref, 'claude/') && github.event.action != 'closed'
     steps:
+      - name: Check PR author against allowed-authors
+        id: author_check
+        # Issue #71. Cuts one link in "leaked key opens a claude/* PR, this
+        # job queues it, promote-stable ships it". A person's Claude sessions
+        # open PRs under that person's login, so listing people covers their
+        # Claude use too. Comparison is case-insensitive (GitHub logins are)
+        # and exact per entry, so `kraig` does not match `kraigparkinson`.
+        # Both values arrive through env, never interpolated into the script.
+        # Every credential step below hangs off app_id_check, which requires
+        # allowed == 'true', so a refused author mints no token.
+        env:
+          ALLOWED_AUTHORS: ${{ inputs.allowed-authors }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          list="$(printf '%s' "${ALLOWED_AUTHORS}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          author="$(printf '%s' "${PR_AUTHOR}" | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$(printf '%s' "${list}" | tr -d ',')" ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${author}" ] && printf ',%s,' "${list}" | grep -qF -- ",${author},"; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::PR opened by '${PR_AUTHOR}', who is not in this repo's allowed-authors input — auto-merge was skipped by design. A listed maintainer can review and merge it by hand."
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check hold-for-review label
         id: hold_check
         # devops-excellence#520: a human (or an agent judging its own PR
@@ -319,6 +358,7 @@ jobs:
 
       - name: Verify org variable identifiers are configured
         id: app_id_check
+        if: steps.author_check.outputs.allowed == 'true'
         # Mirrors the Dependabot job's precheck — see that job for context.
         env:
           APP_ID: ${{ vars.IP_AUTOMERGE_APP_ID }}
