@@ -41,6 +41,17 @@ test('.claude-plugin/hooks.json ships and its paths resolve', () => {
   assert.ok(has(out, 'hooks/start.sh'));
 });
 
+test('a quoted path inside a JSON command string resolves (escaped quote is not part of the path)', () => {
+  const src = plugin({
+    'hooks/hooks.json': JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/start.sh"' }] }] } }),
+    'hooks/start.sh': '#!/bin/sh\nexit 0\n',
+  });
+  const out = tmp();
+  const r = build(src, out);
+  assert.equal(r.ok, true, `${r.reason} ${r.detail ?? ''}`);
+  assert.ok(has(out, 'hooks/start.sh'));
+});
+
 test('commands, agents, hooks-handlers and .mcp.json ship', () => {
   const src = plugin({ 'commands/go.md': 'x', 'agents/a.md': 'x', 'hooks-handlers/h.sh': 'x', '.mcp.json': '{}' });
   const out = tmp();
