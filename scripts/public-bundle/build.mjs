@@ -34,7 +34,7 @@ const DIRS = ['skills', 'commands', 'agents', 'hooks', 'hooks-handlers'];
 const FILES = ['.mcp.json', 'README.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt'];
 const COMPONENT_FIELDS = ['commands', 'agents', 'skills', 'hooks', 'mcpServers', 'outputStyles', 'lspServers'];
 const NEVER = new Set(['.github', '.git']);
-const REFERENCE = /\$\{?CLAUDE_PLUGIN_ROOT\}?\/([^\s"'`()<>\[\]{},;|]+)/g;
+const REFERENCE = /\$\{?CLAUDE_PLUGIN_ROOT\}?\/([^\s"'`()<>\[\]{},;|\\]+)/g;
 
 const fail = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}) });
 
