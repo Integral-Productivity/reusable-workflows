@@ -247,9 +247,25 @@ jobs:
 
 Needs the org secret `CLAUDE_CODE_OAUTH_TOKEN` (provisioned org-wide with
 visibility:all, so it reaches public repos). References no private-repo
-composite actions. `anthropics/claude-code-action@v1` gates execution on the
-commenter's repo permission, so a `@claude` mention from a non-collaborator on
-a public repo does not trigger a run.
+composite actions.
+
+**Actor gate.** The reusable's `claude` job has its own `if:` that requires
+the commenter's (or, for `issues`, the issue author's) `author_association` to
+be `OWNER`, `MEMBER` or `COLLABORATOR`. An `issues` event with action
+`assigned` also passes, because assigning needs triage access. So a `@claude`
+mention from a non-collaborator on a public repo skips the job before any
+runner receives `CLAUDE_CODE_OAUTH_TOKEN`. Before this gate, only
+`claude-code-action` refused such an actor, and only after the job had
+started. Callers do not need to change their own `if:`.
+
+Caveat: an org member whose membership is private can appear as
+`CONTRIBUTOR`, not `MEMBER`, and is refused. Make the membership public, or
+add the person to the repo as a collaborator.
+
+`anthropics/claude-code-action` is pinned by full commit SHA, with the
+release version in a trailing comment, because the `v1` tag can move and the
+step holds the token. `scripts/reusable-claude-gate.test.mjs` evaluates the
+gate against sample event payloads and checks the pin; CI runs it.
 
 ### `reusable-auto-merge.yml`
 
