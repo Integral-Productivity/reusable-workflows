@@ -97,6 +97,11 @@ jobs:
       - name: Test next-release.mjs
         run: node --test scripts/next-release.test.mjs
 
+      # The allowed-authors check in reusable-auto-merge.yml (issue #71). The
+      # test runs the step's inline shell, extracted from the workflow file.
+      - name: Test auto-merge allowed-authors
+        run: node --test scripts/auto-merge-allowed-authors.test.mjs
+
       # The public-bundle scripts (classification reader first; builder and
       # privacy check follow). node:test, no dependencies. A glob, because
       # Node 22 treats a bare directory argument as a file to run.

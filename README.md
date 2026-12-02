@@ -280,6 +280,31 @@ jobs:
       OP_AUTOMERGE_PUBLIC_TOKEN: ${{ secrets.OP_AUTOMERGE_PUBLIC_TOKEN }}
 ```
 
+**Optional `allowed-authors` input (issue #71).** A comma-separated list of
+GitHub logins. When set, the `claude/*` path queues only PRs whose opener
+(`github.event.pull_request.user.login`) is on the list. Any other `claude/*`
+PR gets a `::notice::` naming the opener and is left for a human; no App token
+is minted for it. Entries are trimmed and compared case-insensitively, one
+whole login at a time. Unset or empty keeps today's behaviour. Dependabot and
+release-please PRs keep their own paths and are not checked against the list.
+
+```yaml
+jobs:
+  auto-merge:
+    uses: Integral-Productivity/reusable-workflows/.github/workflows/reusable-auto-merge.yml@v1
+    with:
+      allowed-authors: kraigparkinson
+    secrets:
+      OP_AUTOMERGE_PUBLIC_TOKEN: ${{ secrets.OP_AUTOMERGE_PUBLIC_TOKEN }}
+```
+
+Why the PR opener and not the commit author: GitHub authenticates the account
+that opens a PR, but a git commit's author name and email are free text that
+anyone can set. A person's Claude sessions open PRs under that person's login,
+so listing a person also covers their Claude use. The list narrows one link
+in the chain "leaked key opens a `claude/*` PR, auto-merge merges it,
+promote-stable ships it"; it does not replace branch protection.
+
 **Security surface (read [devops-excellence ADR-045](https://github.com/Integral-Productivity/devops-excellence/blob/main/docs/adr/ADR-045-route-1p-token-through-public-actions-for-auto-merge.md)).**
 Unlike the auth-free reusables above, this one forwards a 1Password token to a
 public runner. To keep the blast radius minimal, it forwards a **scoped**
