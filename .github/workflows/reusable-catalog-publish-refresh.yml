@@ -1,7 +1,8 @@
-# Reusable refresh of open first-publish branches in a plugin catalog.
+# Reusable refresh of open review-pending publish branches in a plugin catalog.
 #
-# A plugin's first publish opens a pull request on `publish/<name>-v<x>` and
-# leaves it for the owner to review (reusable-public-bundle.yml). Every publish
+# A plugin's first publish, or a publish with privacy warnings (issue #79),
+# opens a pull request on `publish/<name>-v<x>` and leaves it for the owner to
+# review (reusable-public-bundle.yml). Every publish
 # pull request rewrites `.claude-plugin/marketplace.json`, which catalog.mjs
 # derives from the `plugins/` folders sorted by name, so two first publishes
 # whose plugins sort next to each other conflict as soon as one merges

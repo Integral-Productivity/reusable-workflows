@@ -34,8 +34,9 @@ no passing receipt, so a copy made by hand cannot merge.
 2. An internal release goes through the same jobs as a public one: build,
    `claude plugin validate`, privacy check, publish with a receipt. The publish
    job writes to `Integral-Productivity/marketplace-internal`. The first
-   publish of a plugin waits on a `publish/` branch for the owner's review;
-   later versions use `claude/publish-<name>-v<x>` and auto-merge.
+   publish of a plugin, or any publish whose privacy check printed warnings,
+   waits on a `publish/` branch for the owner's review; clean later versions
+   use `claude/publish-<name>-v<x>` and auto-merge (amended 2026-12-03).
 3. The privacy check runs in `internal` mode:
    - L1 (secret patterns and gitleaks) blocks the copy.
    - L2 (personal emails and phone numbers), L3 (Client-name denylist), L4
@@ -89,3 +90,24 @@ no passing receipt, so a copy made by hand cannot merge.
   publication risk to guard.
 - **A separate receipt or an exemption from Catalog integrity**: hand copies
   would then go unchecked.
+
+## Amendment — 2026-12-03: a copy with warnings waits for review
+
+Provenance: Integral-Productivity/reusable-workflows#79.
+
+Decision 3 made L2 to L5 warnings. Before this amendment, a later version with
+warnings still went on a `claude/publish-` branch and auto-merged, and the pull
+request said "Privacy check: passed". The warnings were only in the run log, so
+a personal email address added in a later release reached the catalog history
+without anyone seeing it.
+
+Now `pr-plan.mjs` chooses the branch. A first publish, or any publish with one
+or more warnings, goes on `publish/<name>-v<version>`, which Auto-Merge does not
+merge. The pull request body says "passed with N warnings; review before merge"
+and lists each warning by file, line, layer and fixed detail, never the matched
+text. A clean later version still auto-merges. Warnings still do not hold the
+copy: the owner decides on the pull request, as for a first publish.
+
+Rejected: blocking the copy on warnings (it undoes decision 3 for content org
+members may see); a warning-only report issue in the source repo (the owner
+would have to connect it to an already merged copy).
