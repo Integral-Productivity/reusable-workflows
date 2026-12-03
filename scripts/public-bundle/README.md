@@ -27,9 +27,17 @@ classification: public        # or: private
 owner: Product Engineering    # role accountable for this classification
 reviewed: 2026-10-22          # ISO date of the last review
 catalog: labs                 # core = marketplace, labs = marketplace-labs-public
+plugin-root: plugins/demo     # optional: where the plugin lives, default `.` (the repo root)
 include:                      # optional: extra paths the plugin needs at run time
   - lib/
 ```
+
+`plugin-root` is for a plugin kept in a subdirectory of a larger repo. The copy
+is built from that directory, so the copy has the plugin at its root, and the
+`include` paths are relative to it. The release tag must still match the
+`version` in `<plugin-root>/.claude-plugin/plugin.json`. A `plugin-root` that
+leaves the repo, names `.github` or `.git`, or is reached through a symlink
+stops the build.
 
 A release is copied only when the file says `public`, with all of `owner`,
 `reviewed` and `catalog`, both at the tagged commit and on the default branch.

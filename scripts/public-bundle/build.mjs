@@ -19,7 +19,13 @@
 //   upload-limits        the copy breaks a Claude upload limit (check-upload-limits.mjs)
 //   output-not-empty     the output directory already has files
 //
-// Usage: node build.mjs --repo <dir> --ref <tag> --out <dir> [--include-json '["lib/"]']
+// A plugin kept in a subdirectory of its repo (`plugin-root` in the
+// classification file) is built from that directory: the manifest, the default
+// paths, declared paths and `include` are all relative to it, and the copy has
+// the plugin at its root. A plugin root that leaves the repo, or names .github
+// or .git, fails path-outside-root.
+//
+// Usage: node build.mjs --repo <dir> --ref <tag> --out <dir> [--include-json '["lib/"]'] [--plugin-root <dir>]
 //   Works from `git archive <ref>`, so the copy has no .git and no history.
 //   Prints the result as JSON. Exit 0 = built, 1 = failed, 2 = usage.
 
@@ -92,9 +98,17 @@ function brokenReference(out) {
   return null;
 }
 
-export function build(src, out, { include = [] } = {}) {
+export function build(repo, out, { include = [], pluginRoot = '.' } = {}) {
   mkdirSync(out, { recursive: true });
   if (readdirSync(out).length) return fail('output-not-empty');
+  const root = pluginRoot === '.' ? '.' : safeRel(pluginRoot);
+  if (!root || pluginRoot.includes('\\')) return fail('path-outside-root', pluginRoot);
+  const src = join(repo, root);
+  let at = repo;
+  for (const part of root === '.' ? [] : root.split('/')) {
+    at = join(at, part);
+    if (existsSync(at) && lstatSync(at).isSymbolicLink()) return fail('symlink', root);
+  }
 
   const manifestPath = join(src, '.claude-plugin', 'plugin.json');
   if (!existsSync(manifestPath)) return fail('manifest-missing');
@@ -140,7 +154,7 @@ function main(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 2) args[argv[i]?.replace(/^--/, '')] = argv[i + 1];
   if (!args.repo || !args.ref || !args.out) {
-    process.stderr.write("usage: build.mjs --repo <dir> --ref <tag> --out <dir> [--include-json '[...]']\n");
+    process.stderr.write("usage: build.mjs --repo <dir> --ref <tag> --out <dir> [--include-json '[...]'] [--plugin-root <dir>]\n");
     return 2;
   }
   let include = [];
@@ -158,7 +172,7 @@ function main(argv) {
     mkdirSync(src);
     const a = spawnSync('git', ['-C', args.repo, 'archive', '--format=tar', '-o', tar, args.ref], { encoding: 'utf8' });
     const x = a.status === 0 ? spawnSync('tar', ['-xf', tar, '-C', src], { encoding: 'utf8' }) : a;
-    const r = x.status === 0 ? build(src, args.out, { include }) : fail('archive-failed');
+    const r = x.status === 0 ? build(src, args.out, { include, pluginRoot: args['plugin-root'] ?? '.' }) : fail('archive-failed');
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return r.ok ? 0 : 1;
   } finally {

@@ -236,6 +236,7 @@ jobs:
             echo "reason=$(jq -r .reason "$RUNNER_TEMP/classification.json")"
             echo "catalog-repo=$repo"
             echo "include=$(jq -c '.include // []' "$RUNNER_TEMP/classification.json")"
+            echo "plugin-root=$(jq -r '.pluginRoot // "."' "$RUNNER_TEMP/classification.json")"
           } >> "$GITHUB_OUTPUT"
 
       # Folders this repo published that should not stay in a public catalog:
@@ -268,10 +269,11 @@ jobs:
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
           INCLUDE: ${{ steps.classify.outputs.include }}
+          PLUGIN_ROOT: ${{ steps.classify.outputs.plugin-root }}
         run: |
           set -euo pipefail
           status=0
-          node rw/scripts/public-bundle/build.mjs --repo source --ref "$TAG" --out bundle --include-json "$INCLUDE" > "$RUNNER_TEMP/build.json" || status=$?
+          node rw/scripts/public-bundle/build.mjs --repo source --ref "$TAG" --out bundle --include-json "$INCLUDE" --plugin-root "${PLUGIN_ROOT:-.}" > "$RUNNER_TEMP/build.json" || status=$?
           if [ "$status" -gt 1 ]; then echo "::error::build.mjs exited $status." >&2; exit 1; fi
           cat "$RUNNER_TEMP/build.json"
           echo "ok=$(jq -r .ok "$RUNNER_TEMP/build.json")" >> "$GITHUB_OUTPUT"

@@ -17,6 +17,11 @@
 //   reclassified      public or internal at the tag, but not the same class at
 //                     the default branch
 //
+// `plugin-root` (optional, default `.`) names the directory that holds the
+// plugin when it is not at the repo root; `include` paths are relative to it.
+// It follows the same safety rules as an `include` entry, and is read from the
+// file at the tag.
+//
 // The file sits under .github/, which the bundle never copies, so it cannot ship.
 //
 // Supported YAML: `key: value` scalars (plain, single- or double-quoted, with
@@ -36,7 +41,7 @@ export const FILE_PATH = '.github/plugin-distribution.yml';
 export const CATALOGS = ['core', 'labs'];
 export const INTERNAL_CATALOGS = ['internal'];
 const CLASS_CATALOGS = { public: CATALOGS, internal: INTERNAL_CATALOGS };
-const KEYS = ['classification', 'owner', 'reviewed', 'catalog', 'include'];
+const KEYS = ['classification', 'owner', 'reviewed', 'catalog', 'include', 'plugin-root'];
 
 function scalar(raw) {
   const v = raw.trim();
@@ -92,6 +97,14 @@ function isSafeInclude(p) {
   return !['.github', '.git'].includes(parts[0]);
 }
 
+// `plugin-root` names the directory that holds .claude-plugin/plugin.json when
+// the plugin is not at the repo root. `.` (the default) is the repo root.
+export function pluginRootOf(value) {
+  if (value === undefined || value === '.') return '.';
+  if (!isSafeInclude(value)) return null;
+  return value.split('/').filter((s) => s !== '').join('/');
+}
+
 const priv = (reason) => ({ classification: 'private', reason });
 
 export function evaluate(text) {
@@ -108,8 +121,10 @@ export function evaluate(text) {
   if (!isIsoDate(d.reviewed) || !catalogs.includes(d.catalog)) return priv('invalid');
   const include = d.include ?? [];
   if (!Array.isArray(include) || !include.every(isSafeInclude)) return priv('invalid');
+  const pluginRoot = pluginRootOf(d['plugin-root']);
+  if (pluginRoot === null) return priv('invalid');
   const c = d.classification;
-  return { classification: c, reason: c, owner: d.owner, reviewed: d.reviewed, catalog: d.catalog, include };
+  return { classification: c, reason: c, owner: d.owner, reviewed: d.reviewed, catalog: d.catalog, include, pluginRoot };
 }
 
 export function classify({ atTag, atHead }) {

@@ -187,3 +187,18 @@ test('a class change between tag and default branch: reclassified, no copy', () 
 test('an inherited property name as classification: invalid, not a crash', () => {
   assert.equal(evaluate(file({ classification: 'constructor' })).reason, 'invalid');
 });
+
+test('plugin-root is read, and defaults to the repo root', () => {
+  assert.equal(evaluate(file()).pluginRoot, '.');
+  assert.equal(evaluate(file({ extra: 'plugin-root: plugins/demo' })).pluginRoot, 'plugins/demo');
+  assert.equal(evaluate(file({ extra: 'plugin-root: "plugins/demo/"' })).pluginRoot, 'plugins/demo');
+  assert.equal(evaluate(file({ extra: 'plugin-root: .' })).pluginRoot, '.');
+});
+
+test('a plugin-root that escapes the repo or names .github: invalid', () => {
+  for (const bad of ['../demo', '/etc', '.github', '.git/x', 'plugins/../..', 'a\\b', './plugins', '""']) {
+    const r = evaluate(file({ extra: `plugin-root: ${bad}` }));
+    assert.equal(r.reason, 'invalid', bad);
+  }
+  assert.equal(evaluate(file({ extra: 'plugin-root:\n  - plugins/demo' })).reason, 'unreadable');
+});
