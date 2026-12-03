@@ -488,8 +488,8 @@ jobs:
           # RWF-008: a catalog that runs the post-merge sync (it has the
           # catalog-sync.yml caller) gets copy PRs without marketplace.json, so
           # parallel copy PRs never conflict (#82). Other catalogs keep the file.
-          catalog_file=write
-          if [ -f .github/workflows/catalog-sync.yml ]; then catalog_file=skip; fi
+          catalog_file="write"
+          if [ -f .github/workflows/catalog-sync.yml ]; then catalog_file="skip"; fi
           echo "marketplace.json: $catalog_file (catalog-sync.yml $( [ "$catalog_file" = skip ] && echo present || echo absent ))"
 
           apply() {
