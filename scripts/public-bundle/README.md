@@ -87,8 +87,12 @@ every open `publish/*` pull request from the same repo:
 - Any other conflict, `deployment/expected.json` included, is left for a person:
   nothing is pushed, and the pull request gets one comment per `main` commit
   naming the files.
+- A push the remote rejects, most often because `main` changed a file under
+  `.github/workflows/` and the ip-releaser token may not write workflows, fails
+  the run and asks on the pull request for a manual merge, once per `main`
+  commit.
 
-It never touches `claude/publish-*` branches, which the publish job rebuilds
+It always merges the default branch, even from a manual run started elsewhere. It never touches `claude/publish-*` branches, which the publish job rebuilds
 itself. The workflow header holds the caller.
 
 ## The catalog integrity workflow
