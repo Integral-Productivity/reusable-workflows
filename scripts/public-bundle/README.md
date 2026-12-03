@@ -92,6 +92,7 @@ every open `publish/*` pull request from the same repo:
   the run and asks on the pull request for a manual merge, once per `main`
   commit.
 
+A catalog whose `main` holds `.github/workflows/catalog-sync.yml` is skipped.
 It always merges the default branch, even from a manual run started elsewhere. It never touches `claude/publish-*` branches, which the publish job rebuilds
 itself. The workflow header holds the caller.
 
