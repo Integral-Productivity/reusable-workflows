@@ -97,7 +97,9 @@
 #   * the 1Password PEM read failed — missing/empty OP_AUTOMERGE_PUBLIC_TOKEN, or
 #     this repo absent from the org secret's selected-repositories list
 #   * actions/create-github-app-token failed despite a good PEM
-#   * `gh pr merge --auto` exited non-zero, or returned success while the PR's
+#   * `gh pr merge --auto` exited non-zero (after up to four tries when the
+#     error is the 'unstable status' / 'clean status' merge-state race, #70),
+#     or returned success while the PR's
 #     `autoMergeRequest` stayed unset (e.g. "Allow auto-merge" is off on the repo)
 # Each emits `::error::` carrying its remediation, then exits 1.
 #
@@ -273,15 +275,43 @@ jobs:
           fi
 
       - name: Enable auto-merge (squash)
+        id: arm
         if: steps.app-token.outcome == 'success'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
-          if ! gh pr merge --auto --squash "$PR_URL"; then
+          # Retry on a merge-state race (issue #70). gh reads the PR's merge state,
+          # then either merges at once (CLEAN, HAS_HOOKS, UNSTABLE) or calls
+          # enablePullRequestAutoMerge. If the state changes in between, for example
+          # required checks finish while CodeQL still runs, GitHub answers "is in
+          # unstable status" (or "clean status"). A new call reads the new state and
+          # merges directly, so retry a few times with backoff. Any other error is
+          # not a race: fail at once. AUTO_MERGE_RETRY_DELAY exists for the test
+          # (scripts/auto-merge-arm-retry.test.mjs); callers never set it.
+          attempts=4
+          delay="${AUTO_MERGE_RETRY_DELAY:-10}"
+          n=1
+          while :; do
+            if out="$(gh pr merge --auto --squash "$PR_URL" 2>&1)"; then
+              if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+              break
+            fi
+            printf '%s\n' "$out"
+            if printf '%s' "$out" | grep -qE 'is in (unstable|clean) status'; then
+              if [ "$n" -lt "$attempts" ]; then
+                wait_s=$((delay * n))
+                echo "::notice::gh pr merge --auto hit a merge-state race ('unstable status' or 'clean status') on attempt ${n} of ${attempts}. The PR's checks changed state while gh ran. Retrying in ${wait_s}s (issue #70)."
+                sleep "$wait_s"
+                n=$((n + 1))
+                continue
+              fi
+              echo "::error::gh pr merge --auto still answered 'unstable status' or 'clean status' after ${attempts} attempts — auto-merge was NOT armed on this PR. This is not the 'Allow auto-merge' setting: the PR's merge state kept changing while checks ran. Re-run this job once the PR's checks settle, or merge by hand. See issue #70."
+              exit 1
+            fi
             echo "::error::gh pr merge --auto exited non-zero — auto-merge was NOT armed on this PR. The most common cause is that 'Allow auto-merge' is disabled in this repository's settings. Fix: gh api -X PATCH repos/{owner}/{repo} -F allow_auto_merge=true"
             exit 1
-          fi
+          done
           # Trust the command's exit code for nothing (#23): re-read the PR and
           # confirm auto-merge is actually queued. `gh pr merge --auto` exits 0
           # on paths that arm nothing. MERGED is also a success — when every
@@ -416,6 +446,7 @@ jobs:
           exit 1
 
       - name: Enable auto-merge (squash)
+        id: arm
         if: steps.app-token.outcome == 'success' && github.event.action != 'closed' && steps.hold_check.outputs.held != 'true'
         # Pass --subject and --body so the PR body — including any "Closes #N"
         # keywords — lands on `main` as the squash commit body (GitHub's default
@@ -433,12 +464,38 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          if ! gh pr merge --auto --squash "$PR_URL" \
-            --subject "${PR_TITLE} (#${PR_NUMBER})" \
-            --body "${PR_BODY}"; then
+          # Retry on a merge-state race (issue #70). gh reads the PR's merge state,
+          # then either merges at once (CLEAN, HAS_HOOKS, UNSTABLE) or calls
+          # enablePullRequestAutoMerge. If the state changes in between, for example
+          # required checks finish while CodeQL still runs, GitHub answers "is in
+          # unstable status" (or "clean status"). A new call reads the new state and
+          # merges directly, so retry a few times with backoff. Any other error is
+          # not a race: fail at once. AUTO_MERGE_RETRY_DELAY exists for the test
+          # (scripts/auto-merge-arm-retry.test.mjs); callers never set it.
+          attempts=4
+          delay="${AUTO_MERGE_RETRY_DELAY:-10}"
+          n=1
+          while :; do
+            if out="$(gh pr merge --auto --squash "$PR_URL" \
+                --subject "${PR_TITLE} (#${PR_NUMBER})" --body "${PR_BODY}" 2>&1)"; then
+              if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+              break
+            fi
+            printf '%s\n' "$out"
+            if printf '%s' "$out" | grep -qE 'is in (unstable|clean) status'; then
+              if [ "$n" -lt "$attempts" ]; then
+                wait_s=$((delay * n))
+                echo "::notice::gh pr merge --auto hit a merge-state race ('unstable status' or 'clean status') on attempt ${n} of ${attempts}. The PR's checks changed state while gh ran. Retrying in ${wait_s}s (issue #70)."
+                sleep "$wait_s"
+                n=$((n + 1))
+                continue
+              fi
+              echo "::error::gh pr merge --auto still answered 'unstable status' or 'clean status' after ${attempts} attempts — auto-merge was NOT armed on this PR. This is not the 'Allow auto-merge' setting: the PR's merge state kept changing while checks ran. Re-run this job once the PR's checks settle, or merge by hand. See issue #70."
+              exit 1
+            fi
             echo "::error::gh pr merge --auto exited non-zero — auto-merge was NOT armed on this PR. The most common cause is that 'Allow auto-merge' is disabled in this repository's settings. Fix: gh api -X PATCH repos/{owner}/{repo} -F allow_auto_merge=true"
             exit 1
-          fi
+          done
           # Trust the command's exit code for nothing (#23) — see the Dependabot
           # job's identical assertion for why, including why MERGED counts.
           pr_json="$(gh pr view "$PR_URL" --json state,autoMergeRequest)"
@@ -554,6 +611,7 @@ jobs:
           exit 1
 
       - name: Enable auto-merge (squash)
+        id: arm
         if: steps.app-token.outcome == 'success' && github.event.action != 'closed' && steps.hold_check.outputs.held != 'true'
         # Pass --subject and --body so the PR body lands on the default branch
         # as the squash commit body, mirroring the claude-branches job's
@@ -569,12 +627,38 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          if ! gh pr merge --auto --squash "$PR_URL" \
-            --subject "${PR_TITLE} (#${PR_NUMBER})" \
-            --body "${PR_BODY}"; then
+          # Retry on a merge-state race (issue #70). gh reads the PR's merge state,
+          # then either merges at once (CLEAN, HAS_HOOKS, UNSTABLE) or calls
+          # enablePullRequestAutoMerge. If the state changes in between, for example
+          # required checks finish while CodeQL still runs, GitHub answers "is in
+          # unstable status" (or "clean status"). A new call reads the new state and
+          # merges directly, so retry a few times with backoff. Any other error is
+          # not a race: fail at once. AUTO_MERGE_RETRY_DELAY exists for the test
+          # (scripts/auto-merge-arm-retry.test.mjs); callers never set it.
+          attempts=4
+          delay="${AUTO_MERGE_RETRY_DELAY:-10}"
+          n=1
+          while :; do
+            if out="$(gh pr merge --auto --squash "$PR_URL" \
+                --subject "${PR_TITLE} (#${PR_NUMBER})" --body "${PR_BODY}" 2>&1)"; then
+              if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+              break
+            fi
+            printf '%s\n' "$out"
+            if printf '%s' "$out" | grep -qE 'is in (unstable|clean) status'; then
+              if [ "$n" -lt "$attempts" ]; then
+                wait_s=$((delay * n))
+                echo "::notice::gh pr merge --auto hit a merge-state race ('unstable status' or 'clean status') on attempt ${n} of ${attempts}. The PR's checks changed state while gh ran. Retrying in ${wait_s}s (issue #70)."
+                sleep "$wait_s"
+                n=$((n + 1))
+                continue
+              fi
+              echo "::error::gh pr merge --auto still answered 'unstable status' or 'clean status' after ${attempts} attempts — auto-merge was NOT armed on this PR. This is not the 'Allow auto-merge' setting: the PR's merge state kept changing while checks ran. Re-run this job once the PR's checks settle, or merge by hand. See issue #70."
+              exit 1
+            fi
             echo "::error::gh pr merge --auto exited non-zero — auto-merge was NOT armed on this PR. The most common cause is that 'Allow auto-merge' is disabled in this repository's settings. Fix: gh api -X PATCH repos/{owner}/{repo} -F allow_auto_merge=true"
             exit 1
-          fi
+          done
           # Trust the command's exit code for nothing (#23) — see the Dependabot
           # job's identical assertion for why, including why MERGED counts.
           pr_json="$(gh pr view "$PR_URL" --json state,autoMergeRequest)"

@@ -107,6 +107,12 @@ jobs:
       - name: Test auto-merge allowed-authors
         run: node --test scripts/auto-merge-allowed-authors.test.mjs
 
+      # The merge-state-race retry in reusable-auto-merge.yml's three "Enable
+      # auto-merge" steps (issue #70). Runs each step's inline shell against a
+      # fake gh.
+      - name: Test auto-merge arm retry
+        run: node --test scripts/auto-merge-arm-retry.test.mjs
+
       # The public-bundle scripts (classification reader first; builder and
       # privacy check follow). node:test, no dependencies. A glob, because
       # Node 22 treats a bare directory argument as a file to run.
