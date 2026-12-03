@@ -257,19 +257,45 @@ test('an unreadable expected.json fails the publish, and nothing changes', () =>
   assert.equal(existsSync(join(cat, 'plugins/demo')), false);
 });
 
-test('a row listed under another catalog moves to the catalog that now holds the copy', () => {
-  const doc = {
-    catalogs: { internal: { repo: 'Integral-Productivity/marketplace-internal' }, labs: { repo: 'Integral-Productivity/marketplace-labs' } },
-    plugins: [{ name: 'demo', catalog: 'labs', source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'main' } }],
-  };
-  const cat = catalog([], { [EXPECTED]: `${JSON.stringify(doc, null, 2)}\n` });
+// The labs entry stays listed until it is removed by hand, so its row stays too;
+// the copy gets its own row in this catalog (marketplace-internal #125-#128).
+const twoCatalogs = (plugins) => `${JSON.stringify({
+  catalogs: { internal: { repo: 'Integral-Productivity/marketplace-internal' }, labs: { repo: 'Integral-Productivity/marketplace-labs' } },
+  plugins,
+}, null, 2)}\n`;
+const labsRow = {
+  name: 'demo', pluginName: 'demo', catalog: 'labs',
+  source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'main' },
+  sourcePublic: true, surfaces: ['cli'], cloudEnvironments: [],
+};
+const COPY_SOURCE = { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' };
+
+test('a row only in another catalog is kept, and the copy gets its own row after it', () => {
+  const other = { name: 'other', catalog: 'labs', source: { repo: 'x/y', ref: 'main' } };
+  const cat = catalog([], { [EXPECTED]: twoCatalogs([labsRow, other]) });
+  const r = apply(cat, plugin(), { ...CATALOG_META, catalogPublic: false });
+  assert.equal(r.expected, 'added');
+  assert.deepEqual(JSON.parse(read(cat, EXPECTED)).plugins, [
+    labsRow,
+    { ...labsRow, catalog: 'internal', source: COPY_SOURCE, sourcePublic: false },
+    other,
+  ]);
+});
+
+test('when the copy already has a row in this catalog, only that row changes', () => {
+  const internalRow = { ...labsRow, catalog: 'internal', source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'stable' }, sourcePublic: false };
+  const cat = catalog([], { [EXPECTED]: twoCatalogs([labsRow, internalRow]) });
   const r = apply(cat, plugin(), CATALOG_META);
   assert.equal(r.expected, 'updated');
-  assert.deepEqual(JSON.parse(read(cat, EXPECTED)).plugins[0], {
-    name: 'demo',
-    catalog: 'internal',
-    source: { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' },
-  });
+  assert.deepEqual(JSON.parse(read(cat, EXPECTED)).plugins, [labsRow, { ...internalRow, source: COPY_SOURCE }]);
+});
+
+test('a second publish after the row was added changes nothing', () => {
+  const cat = catalog([], { [EXPECTED]: twoCatalogs([labsRow]) });
+  apply(cat, plugin(), { ...CATALOG_META, catalogPublic: false });
+  const before = read(cat, EXPECTED);
+  assert.equal(apply(cat, plugin(), { ...CATALOG_META, catalogPublic: false }).expected, 'unchanged');
+  assert.equal(read(cat, EXPECTED), before);
 });
 
 // RWF-008: with catalogFile false, a publish PR adds only plugins/<name>/ (and

@@ -77,6 +77,29 @@ and the rules for each job.
 - Run it by hand with `dry-run: true` to see the planned catalog diff without
   pushing anything.
 
+## The publish branch refresh workflow
+
+`.github/workflows/reusable-catalog-publish-refresh.yml` keeps open first-publish
+pull requests mergeable. Every publish pull request rewrites `marketplace.json`,
+so two first publishes whose plugins sort next to each other conflict once one
+merges. On each push to a catalog's `main`, the workflow runs `refresh.mjs` on
+every open `publish/*` pull request from the same repo:
+
+- It merges `main` into the branch and pushes the merge commit.
+- When `marketplace.json` is the only conflict, it takes `main`'s side, drops
+  cross-repo entries that now have a `plugins/` folder, and rebuilds the file
+  with `catalog.mjs`. The plugin folders and their receipts stay byte-identical.
+- Any other conflict, `deployment/expected.json` included, is left for a person:
+  nothing is pushed, and the pull request gets one comment per `main` commit
+  naming the files.
+- A push the remote rejects, most often because `main` changed a file under
+  `.github/workflows/` and the ip-releaser token may not write workflows, fails
+  the run and asks on the pull request for a manual merge, once per `main`
+  commit.
+
+It always merges the default branch, even from a manual run started elsewhere. It never touches `claude/publish-*` branches, which the publish job rebuilds
+itself. The workflow header holds the caller.
+
 ## The catalog integrity workflow
 
 `.github/workflows/reusable-catalog-integrity.yml` runs `integrity.mjs` in each
