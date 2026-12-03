@@ -57,7 +57,8 @@
 #     opens the pull request (publish.mjs regenerates marketplace.json). A
 #     plugin's first publish uses a `publish/` branch, which the catalog's
 #     Auto-Merge does not merge, so the owner reviews the first copy by hand
-#     (the plan's L7 review). A later version uses `claude/publish-<name>-v<x>`,
+#     (the plan's L7 review); reusable-catalog-publish-refresh.yml keeps that
+#     branch mergeable while it waits. A later version uses `claude/publish-<name>-v<x>`,
 #     which auto-merges; the job waits up to 30 minutes for the merge and, on a
 #     merge conflict, rebuilds the change on the new main and force-pushes its
 #     own branch, at most twice.
