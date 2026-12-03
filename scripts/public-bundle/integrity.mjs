@@ -25,6 +25,8 @@
 //
 // Usage:
 //   node integrity.mjs audit <catalog-dir> [--stale error|warn]
+//     [--sourcing first-party-public|first-party|third-party]   (RWF-009;
+//     first-party-public reads repo visibility with `gh api`, so GH_TOKEN must be set)
 //   node integrity.mjs reclassify <catalog-dir> --catalog core|labs
 //     (reads with `gh api`, so GH_TOKEN must be able to read the source repos)
 // Prints the result as JSON. audit exits 1 when it found an error.
@@ -37,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { CATALOG_PATH, FOLDER_ROOT, generate, isFolderEntry, render } from './catalog.mjs';
 import { CATALOGS, evaluate, FILE_PATH } from './classification.mjs';
 import { digest, RECEIPT } from './publish.mjs';
+import { checkSourcing, ghVisibility, POLICIES } from './sourcing.mjs';
 
 const RECEIPT_FIELDS = ['sourceRepo', 'version', 'commit', 'tagTime', 'checkVersion', 'checkResult', 'digest'];
 
@@ -75,7 +78,10 @@ function checkFolder(dir, name) {
 // opts.stale: 'error' (default) or 'warn'. A catalog with the post-merge sync
 // (RWF-008) audits pull requests and pushes with 'warn': publish pull requests
 // do not carry marketplace.json, and the sync rebuilds it on main.
+// opts.sourcing: a policy from sourcing.mjs (RWF-009), or unset for none.
+// opts.visibility: replaces the GitHub lookup, for tests.
 export function audit(dir, opts = {}) {
+  if (opts.sourcing && !POLICIES[opts.sourcing]) throw new Error(`unknown sourcing policy '${opts.sourcing}'`);
   const staleAs = opts.stale === 'warn' ? 'warn' : 'error';
   const errors = [];
   let generated;
@@ -98,6 +104,18 @@ export function audit(dir, opts = {}) {
     }
     checked.push(entry.name);
     errors.push(...checkFolder(dir, entry.name));
+  }
+  if (opts.sourcing) {
+    const items = [];
+    for (const entry of generated.plugins) {
+      if (!isFolderEntry(entry)) items.push({ plugin: entry.name, source: entry.source });
+      else {
+        // A folder with no readable receipt already fails above.
+        const sourceRepo = readJson(join(dir, FOLDER_ROOT, entry.name, RECEIPT))?.sourceRepo;
+        if (typeof sourceRepo === 'string') items.push({ plugin: entry.name, source: sourceRepo });
+      }
+    }
+    errors.push(...checkSourcing(items, opts.sourcing, opts.visibility ?? ghVisibility));
   }
   return { ok: errors.length === 0, errors, warnings, checked };
 }
@@ -135,20 +153,33 @@ function ghRead(repo) {
   return /HTTP 404/.test(file.stderr) ? undefined : null;
 }
 
+function parseFlags(rest) {
+  const flags = {};
+  for (let i = 0; i < rest.length; i += 2) {
+    const [k, v] = [rest[i], rest[i + 1]];
+    if (k === '--stale' && ['error', 'warn'].includes(v)) flags.stale = v;
+    else if (k === '--sourcing' && v in POLICIES) flags.sourcing = v;
+    else if (k === '--catalog' && CATALOGS.includes(v)) flags.catalog = v;
+    else return null;
+  }
+  return flags;
+}
+
 function main(argv) {
-  const [cmd, dir, flag, value] = argv;
+  const [cmd, dir, ...rest] = argv;
+  const flags = dir ? parseFlags(rest) : null;
   let r;
-  if (cmd === 'audit' && dir && (flag === undefined || (flag === '--stale' && ['error', 'warn'].includes(value)))) {
-    r = audit(dir, { stale: value });
+  if (cmd === 'audit' && flags && !flags.catalog) {
+    r = audit(dir, flags);
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return r.ok ? 0 : 1;
   }
-  if (cmd === 'reclassify' && dir && flag === '--catalog' && CATALOGS.includes(value)) {
-    r = reclassify(dir, value, ghRead);
+  if (cmd === 'reclassify' && flags?.catalog && !flags.stale && !flags.sourcing) {
+    r = reclassify(dir, flags.catalog, ghRead);
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return 0;
   }
-  process.stderr.write('usage: integrity.mjs audit <catalog-dir> [--stale error|warn] | reclassify <catalog-dir> --catalog core|labs\n');
+  process.stderr.write(`usage: integrity.mjs audit <catalog-dir> [--stale error|warn] [--sourcing ${Object.keys(POLICIES).join('|')}] | reclassify <catalog-dir> --catalog core|labs\n`);
   return 2;
 }
 
