@@ -4,7 +4,8 @@ import { existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { build } from './build.mjs';
-import { plugin, tmp, SKILL } from './test-fixtures.mjs';
+import { fileURLToPath } from 'node:url';
+import { plugin, tmp, tree, SKILL } from './test-fixtures.mjs';
 
 const has = (dir, p) => existsSync(join(dir, p));
 
@@ -131,4 +132,58 @@ test('the clean copy passes `claude plugin validate` when the CLI is present', (
   const r = spawnSync('claude', ['plugin', 'validate', out], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(readFileSync(join(out, 'README.md'), 'utf8'), '# demo\n');
+});
+
+test('a plugin in a subdirectory builds with its manifest at the copy root', () => {
+  const src = tree({
+    'package.json': '{"name":"app"}',
+    'src/index.ts': 'export {}',
+    'README.md': '# app\n',
+    'plugins/demo/.claude-plugin/plugin.json': JSON.stringify({ name: 'demo', description: 'Demo plugin.', version: '1.0.0' }),
+    'plugins/demo/skills/demo/SKILL.md': SKILL('Run `${CLAUDE_PLUGIN_ROOT}/lib/tool.sh`.'),
+    'plugins/demo/lib/tool.sh': '#!/bin/sh\n',
+    'plugins/demo/README.md': '# demo\n',
+    'plugins/demo/LICENSE': 'MIT License\n',
+  });
+  const out = tmp();
+  const r = build(src, out, { pluginRoot: 'plugins/demo', include: ['lib/'] });
+  assert.equal(r.ok, true, `${r.reason} ${r.detail ?? ''}`);
+  assert.deepEqual(r.files, ['.claude-plugin/plugin.json', 'LICENSE', 'README.md', 'lib/tool.sh', 'skills/demo/SKILL.md']);
+  assert.equal(readFileSync(join(out, 'README.md'), 'utf8'), '# demo\n');
+});
+
+test('a plugin root that leaves the repo or names .github or .git fails closed', () => {
+  for (const bad of ['../demo', '/etc', '.github', '.git', 'plugins/../..', 'a\\b', '']) {
+    const r = build(plugin(), tmp(), { pluginRoot: bad });
+    assert.equal(r.reason, 'path-outside-root', JSON.stringify(bad));
+  }
+});
+
+test('a plugin root with no manifest fails manifest-missing', () => {
+  assert.equal(build(plugin(), tmp(), { pluginRoot: 'plugins/none' }).reason, 'manifest-missing');
+});
+
+test('the CLI builds from --plugin-root at the tag', () => {
+  const src = tree({
+    'package.json': '{}',
+    'plugins/demo/.claude-plugin/plugin.json': JSON.stringify({ name: 'demo', description: 'Demo plugin.', version: '1.0.0' }),
+    'plugins/demo/skills/demo/SKILL.md': SKILL(),
+    'plugins/demo/LICENSE': 'MIT License\n',
+  });
+  const git = (...a) => spawnSync('git', ['-C', src, ...a], { encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'x');
+  git('tag', 'v1.0.0');
+  const out = tmp();
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./build.mjs', import.meta.url)), '--repo', src, '--ref', 'v1.0.0', '--out', out, '--plugin-root', 'plugins/demo'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(has(out, '.claude-plugin/plugin.json'));
+  assert.equal(has(out, 'package.json'), false);
+});
+
+test('a plugin root reached through a symlink fails closed', () => {
+  const src = tree({ 'real/.claude-plugin/plugin.json': JSON.stringify({ name: 'demo', description: 'Demo plugin.' }), 'real/LICENSE': 'MIT\n' });
+  symlinkSync(join(src, 'real'), join(src, 'linked'));
+  assert.equal(build(src, tmp(), { pluginRoot: 'linked' }).reason, 'symlink');
 });
