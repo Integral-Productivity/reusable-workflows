@@ -12,7 +12,7 @@ Design: `marketplace` ADR 0002 (public plugin copies live in catalog folders).
 | `check.mjs`, `patterns.mjs` | done | Privacy check over the copy (L1 secrets, L2 email and phone, L3 hashed name denylist, L4 internal locators, L5 confidential markers); fail closed |
 | `denylist-build.mjs` | done | Operator-only: turn a name list into the hashed denylist secret |
 | `catalog.mjs` | done | Regenerate a catalog's `marketplace.json` from its `plugins/<name>/` folders, keeping entries with other sources |
-| `publish.mjs` | done | Put a checked copy into a catalog checkout with its receipt, take one out, or find the folders a source repo published |
+| `publish.mjs` | done | Put a checked copy into a catalog checkout with its receipt (and point the plugin's `deployment/expected.json` row at the copy, when the catalog has one), take one out, or find the folders a source repo published |
 | `integrity.mjs` | done | Audit a public catalog: every folder has a passing receipt for its version, its digest matches, and `marketplace.json` matches the folders; other sources only warn. Weekly, list folders whose source is no longer public for this catalog |
 
 ## The classification file

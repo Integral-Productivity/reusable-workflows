@@ -487,9 +487,18 @@ jobs:
           apply() {
             node "$publish" apply --catalog . --copy "$GITHUB_WORKSPACE/bundle" \
               --source-repo "$GITHUB_REPOSITORY" --tag "$TAG" --commit "$COMMIT" \
-              --tag-time "$TAG_TIME" --check-version "$CHECK_VERSION" > "$RUNNER_TEMP/apply.json" || true
+              --tag-time "$TAG_TIME" --check-version "$CHECK_VERSION" \
+              --catalog-repo "$CATALOG_REPO" > "$RUNNER_TEMP/apply.json" || true
             cat "$RUNNER_TEMP/apply.json"
             [ "$(jq -r .ok "$RUNNER_TEMP/apply.json")" = true ] || { echo "::error::publish.mjs: $(jq -r '.reason + " " + (.detail // "")' "$RUNNER_TEMP/apply.json")" >&2; exit 1; }
+            # Issue #77: the copy PR also points deployment/expected.json at the copy.
+            case "$(jq -r .expected "$RUNNER_TEMP/apply.json")" in
+              updated) echo "deployment/expected.json: $NAME row now points at $CATALOG_REPO/plugins/$NAME@main." ;;
+              unchanged) echo "deployment/expected.json: $NAME row already points at the copy." ;;
+              no-file) echo "deployment/expected.json: not in this catalog; skipped." ;;
+              no-row) echo "::notice::deployment/expected.json has no row for $NAME; skipped. Add one by hand if the catalog checks need it." ;;
+              *) echo "deployment/expected.json: not updated ($(jq -r .expected "$RUNNER_TEMP/apply.json"))." ;;
+            esac
             git add -A
           }
 
