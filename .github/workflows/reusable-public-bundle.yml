@@ -57,7 +57,9 @@
 #     opens the pull request (publish.mjs regenerates marketplace.json). A
 #     plugin's first publish uses a `publish/` branch, which the catalog's
 #     Auto-Merge does not merge, so the owner reviews the first copy by hand
-#     (the plan's L7 review). A later version uses `claude/publish-<name>-v<x>`,
+#     (the plan's L7 review). So does any version whose privacy check printed
+#     warnings, with each warning listed in the PR body (issue #79,
+#     pr-plan.mjs). A clean later version uses `claude/publish-<name>-v<x>`,
 #     which auto-merges; the job waits up to 30 minutes for the merge and, on a
 #     merge conflict, rebuilds the change on the new main and force-pushes its
 #     own branch, at most twice.
@@ -150,6 +152,8 @@ jobs:
       action: ${{ steps.decide.outputs.action }}
       reason: ${{ steps.decide.outputs.reason }}
       findings: ${{ steps.decide.outputs.findings }}
+      # WARN lines from check.mjs (issue #79): file, line, layer, fixed detail only.
+      warnings: ${{ steps.decide.outputs.warnings }}
       tag: ${{ steps.resolve.outputs.tag }}
       name: ${{ steps.decide.outputs.name }}
       version: ${{ steps.decide.outputs.version }}
@@ -327,6 +331,10 @@ jobs:
         run: |
           set -euo pipefail
           findings=""
+          # Issue #79: internal-mode warnings do not hold the copy, but a copy
+          # with warnings waits for review (pr-plan.mjs in the publish job).
+          warnings=""
+          if [ -f "$RUNNER_TEMP/check.txt" ]; then warnings="$(grep '^WARN ' "$RUNNER_TEMP/check.txt" | head -n 200 || true)"; fi
           if { [ "$CLASSIFICATION" != public ] && [ "$CLASSIFICATION" != internal ]; } || [ -z "$TAG" ]; then
             action=none; reason="not publishing: $(jq -r .reason "$RUNNER_TEMP/classification.json")${TAG:+, tag $TAG}"
           elif [ "$BUILD_OK" != true ]; then
@@ -355,6 +363,9 @@ jobs:
             echo "version=$version"
             echo "findings<<$delim"
             echo "$findings"
+            echo "$delim"
+            echo "warnings<<$delim"
+            echo "$warnings"
             echo "$delim"
           } >> "$GITHUB_OUTPUT"
 
@@ -476,9 +487,11 @@ jobs:
           CHECK_VERSION: ${{ needs.prepare.outputs.check-version }}
           CATALOG_REPO: ${{ env.CATALOG_OWNER }}/${{ needs.prepare.outputs.catalog-repo }}
           INTERNAL: ${{ needs.prepare.outputs.catalog-repo == 'marketplace-internal' }}
+          WARNINGS: ${{ needs.prepare.outputs.warnings }}
         run: |
           set -euo pipefail
           if [ "$INTERNAL" = true ]; then kind=Internal; else kind=Public; fi
+          printf '%s\n' "$WARNINGS" > "$RUNNER_TEMP/warnings.txt"
           publish="$GITHUB_WORKSPACE/rw/scripts/public-bundle/publish.mjs"
           cd catalog
           # actions/checkout leaves the default branch checked out.
@@ -523,8 +536,12 @@ jobs:
           bot_id="$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)"
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          # A first publish waits for the owner: Auto-Merge only merges claude/*.
-          if [ "$first" = true ]; then branch="publish/${NAME}-v${VERSION}"; else branch="claude/publish-${NAME}-v${VERSION}"; fi
+          # A first publish, or any publish with privacy warnings, waits for the
+          # owner: Auto-Merge only merges claude/* (issue #79).
+          node "$GITHUB_WORKSPACE/rw/scripts/public-bundle/pr-plan.mjs" --name "$NAME" --version "$VERSION" \
+            --first "$first" --internal "$INTERNAL" --check-file "$RUNNER_TEMP/warnings.txt" > "$RUNNER_TEMP/plan.json"
+          branch="$(jq -r .branch "$RUNNER_TEMP/plan.json")"
+          review="$(jq -r .waitsForReview "$RUNNER_TEMP/plan.json")"
           title="feat(${NAME}): publish v${VERSION}"
 
           commit_and_push() {
@@ -540,26 +557,27 @@ jobs:
               echo "Publishes the ${kind,,} copy of \`${GITHUB_REPOSITORY}\` ${TAG}."
               echo
               echo "- Source commit: \`${COMMIT}\`"
-              echo "- Privacy check: passed, ${kind,,} mode (reusable-workflows \`${CHECK_VERSION}\`)"
+              echo "- Privacy check: $(jq -r .privacy "$RUNNER_TEMP/plan.json") (reusable-workflows \`${CHECK_VERSION}\`)"
               echo "- Receipt: \`plugins/${NAME}/.publish-receipt.json\`"
               if [ "$(jq -r .replaced "$RUNNER_TEMP/apply.json")" = true ]; then
                 echo "- Replaces the cross-repo entry \`${NAME}\` from the same repo; the plugin id does not change."
               fi
               echo
-              if [ "$first" = true ] && [ "$INTERNAL" = true ]; then
-                echo "**First publish of this plugin.** This branch does not auto-merge. Review every file before you merge: once merged, org members can read it in this repo's history."
-              elif [ "$first" = true ]; then
-                echo "**First publish of this plugin.** This branch does not auto-merge. Review every file before you merge: once merged, the content stays in this public repo's history."
-              else
-                echo "Opened by the publish workflow. Auto-Merge merges it when the required checks pass."
+              jq -r .note "$RUNNER_TEMP/plan.json"
+              if [ "$(jq '.warningLines | length' "$RUNNER_TEMP/plan.json")" -gt 0 ]; then
+                echo
+                echo "Privacy warnings (file, line, layer, detail):"
+                echo
+                jq -r '.warningLines[] | "- " + .' "$RUNNER_TEMP/plan.json"
               fi
             } > "$RUNNER_TEMP/body.md"
             pr="$(gh pr create --repo "$CATALOG_REPO" --base "$base" --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md")"
           fi
           echo "Pull request: $pr"
           echo "Pull request: $pr" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$first" = true ]; then
-            echo "::notice::First publish of $NAME. $pr waits for the owner's review."
+          if [ "$review" = true ]; then
+            if [ "$first" = true ]; then echo "::notice::First publish of $NAME. $pr waits for the owner's review."
+            else echo "::warning::$NAME $VERSION has privacy warnings. $pr waits for the owner's review."; fi
             exit 0
           fi
 

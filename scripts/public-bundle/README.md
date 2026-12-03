@@ -64,7 +64,9 @@ and the rules for each job.
   passed is pushed, because a branch in a public repo is public once pushed.
 - A plugin's first publish opens a `publish/<name>-v<version>` pull request,
   which does not auto-merge: the owner reviews the first copy by hand. A later
-  version uses `claude/publish-<name>-v<version>` and auto-merges.
+  version with privacy warnings (internal mode) does the same, and the pull
+  request lists each warning (issue #79, `pr-plan.mjs`). A clean later version
+  uses `claude/publish-<name>-v<version>` and auto-merges.
 - Each folder carries `.publish-receipt.json`: source repo, version, source
   commit, tag time, check version, check result and a SHA-256 digest of the
   folder. The catalog integrity check reads it.
