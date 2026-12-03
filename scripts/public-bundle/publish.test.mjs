@@ -257,17 +257,76 @@ test('an unreadable expected.json fails the publish, and nothing changes', () =>
   assert.equal(existsSync(join(cat, 'plugins/demo')), false);
 });
 
-test('a row listed under another catalog moves to the catalog that now holds the copy', () => {
-  const doc = {
-    catalogs: { internal: { repo: 'Integral-Productivity/marketplace-internal' }, labs: { repo: 'Integral-Productivity/marketplace-labs' } },
-    plugins: [{ name: 'demo', catalog: 'labs', source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'main' } }],
-  };
-  const cat = catalog([], { [EXPECTED]: `${JSON.stringify(doc, null, 2)}\n` });
+// The labs entry stays listed until it is removed by hand, so its row stays too;
+// the copy gets its own row in this catalog (marketplace-internal #125-#128).
+const twoCatalogs = (plugins) => `${JSON.stringify({
+  catalogs: { internal: { repo: 'Integral-Productivity/marketplace-internal' }, labs: { repo: 'Integral-Productivity/marketplace-labs' } },
+  plugins,
+}, null, 2)}\n`;
+const labsRow = {
+  name: 'demo', pluginName: 'demo', catalog: 'labs',
+  source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'main' },
+  sourcePublic: true, surfaces: ['cli'], cloudEnvironments: [],
+};
+const COPY_SOURCE = { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' };
+
+test('a row only in another catalog is kept, and the copy gets its own row after it', () => {
+  const other = { name: 'other', catalog: 'labs', source: { repo: 'x/y', ref: 'main' } };
+  const cat = catalog([], { [EXPECTED]: twoCatalogs([labsRow, other]) });
+  const r = apply(cat, plugin(), { ...CATALOG_META, catalogPublic: false });
+  assert.equal(r.expected, 'added');
+  assert.deepEqual(JSON.parse(read(cat, EXPECTED)).plugins, [
+    labsRow,
+    { ...labsRow, catalog: 'internal', source: COPY_SOURCE, sourcePublic: false },
+    other,
+  ]);
+});
+
+test('when the copy already has a row in this catalog, only that row changes', () => {
+  const internalRow = { ...labsRow, catalog: 'internal', source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'stable' }, sourcePublic: false };
+  const cat = catalog([], { [EXPECTED]: twoCatalogs([labsRow, internalRow]) });
   const r = apply(cat, plugin(), CATALOG_META);
   assert.equal(r.expected, 'updated');
-  assert.deepEqual(JSON.parse(read(cat, EXPECTED)).plugins[0], {
-    name: 'demo',
-    catalog: 'internal',
-    source: { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' },
-  });
+  assert.deepEqual(JSON.parse(read(cat, EXPECTED)).plugins, [labsRow, { ...internalRow, source: COPY_SOURCE }]);
+});
+
+test('a second publish after the row was added changes nothing', () => {
+  const cat = catalog([], { [EXPECTED]: twoCatalogs([labsRow]) });
+  apply(cat, plugin(), { ...CATALOG_META, catalogPublic: false });
+  const before = read(cat, EXPECTED);
+  assert.equal(apply(cat, plugin(), { ...CATALOG_META, catalogPublic: false }).expected, 'unchanged');
+  assert.equal(read(cat, EXPECTED), before);
+});
+
+// RWF-008: with catalogFile false, a publish PR adds only plugins/<name>/ (and
+// the expected.json row); the catalog sync rebuilds marketplace.json after merge.
+test('with catalogFile false, apply writes the folder and receipt but leaves marketplace.json as it was', () => {
+  const cat = catalog([{ name: 'demo', source: { source: 'github', repo: 'Integral-Productivity/demo-claude-plugin', ref: 'stable' } }]);
+  const before = read(cat, '.claude-plugin/marketplace.json');
+  const r = apply(cat, plugin(), { ...META, catalogFile: false });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.replaced, true);
+  assert.equal(r.catalogFile, 'skipped');
+  assert.equal(read(cat, '.claude-plugin/marketplace.json'), before);
+  assert.ok(existsSync(join(cat, 'plugins/demo', RECEIPT)));
+});
+
+test('with catalogFile false, a folder the generator cannot list still fails catalog-invalid and is rolled back', () => {
+  const cat = catalog([], { 'plugins/broken/README.md': 'no manifest\n' });
+  const r = apply(cat, plugin(), { ...META, catalogFile: false });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'catalog-invalid');
+  assert.equal(existsSync(join(cat, 'plugins/demo')), false);
+});
+
+test('the CLI flag --catalog-file skip maps to catalogFile false', () => {
+  const cat = catalog();
+  const before = read(cat, '.claude-plugin/marketplace.json');
+  const copy = plugin();
+  const r = spawnSync(process.execPath, [new URL('./publish.mjs', import.meta.url).pathname, 'apply', '--catalog', cat, '--copy', copy,
+    '--source-repo', META.sourceRepo, '--tag', META.tag, '--commit', META.commit, '--tag-time', META.tagTime,
+    '--check-version', META.checkVersion, '--catalog-file', 'skip'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(JSON.parse(r.stdout).catalogFile, 'skipped');
+  assert.equal(read(cat, '.claude-plugin/marketplace.json'), before);
 });

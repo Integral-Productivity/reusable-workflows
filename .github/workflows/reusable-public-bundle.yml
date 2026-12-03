@@ -54,12 +54,15 @@
 #     (the plugin is now private, or moved to the other catalog).
 #   publish  (only when prepare passed) mints an ip-releaser token for the
 #     target catalog repo only, with contents and pull-request write only, and
-#     opens the pull request (publish.mjs regenerates marketplace.json). A
+#     opens the pull request (publish.mjs regenerates marketplace.json, except
+#     in a catalog with a catalog-sync.yml caller, RWF-008). A
 #     plugin's first publish uses a `publish/` branch, which the catalog's
 #     Auto-Merge does not merge, so the owner reviews the first copy by hand
 #     (the plan's L7 review). So does any version whose privacy check printed
 #     warnings, with each warning listed in the PR body (issue #79,
-#     pr-plan.mjs). A clean later version uses `claude/publish-<name>-v<x>`,
+#     pr-plan.mjs); reusable-catalog-publish-refresh.yml keeps a `publish/`
+#     branch mergeable while it waits. A clean later version uses
+#     `claude/publish-<name>-v<x>`,
 #     which auto-merges; the job waits up to 30 minutes for the merge and, on a
 #     merge conflict, rebuilds the change on the new main and force-pushes its
 #     own branch, at most twice.
@@ -490,23 +493,32 @@ jobs:
           WARNINGS: ${{ needs.prepare.outputs.warnings }}
         run: |
           set -euo pipefail
-          if [ "$INTERNAL" = true ]; then kind=Internal; else kind=Public; fi
+          if [ "$INTERNAL" = true ]; then kind=Internal; catalog_public=false; else kind=Public; catalog_public=true; fi
           printf '%s\n' "$WARNINGS" > "$RUNNER_TEMP/warnings.txt"
           publish="$GITHUB_WORKSPACE/rw/scripts/public-bundle/publish.mjs"
           cd catalog
           # actions/checkout leaves the default branch checked out.
           base="$(git rev-parse --abbrev-ref HEAD)"
 
+          # RWF-008: a catalog that runs the post-merge sync (it has the
+          # catalog-sync.yml caller) gets copy PRs without marketplace.json, so
+          # parallel copy PRs never conflict (#82). Other catalogs keep the file.
+          catalog_file="write"
+          if [ -f .github/workflows/catalog-sync.yml ]; then catalog_file="skip"; fi
+          echo "marketplace.json: $catalog_file (catalog-sync.yml $( [ "$catalog_file" = skip ] && echo present || echo absent ))"
+
           apply() {
             node "$publish" apply --catalog . --copy "$GITHUB_WORKSPACE/bundle" \
               --source-repo "$GITHUB_REPOSITORY" --tag "$TAG" --commit "$COMMIT" \
               --tag-time "$TAG_TIME" --check-version "$CHECK_VERSION" \
-              --catalog-repo "$CATALOG_REPO" > "$RUNNER_TEMP/apply.json" || true
+              --catalog-repo "$CATALOG_REPO" --catalog-public "$catalog_public" \
+              --catalog-file "$catalog_file" > "$RUNNER_TEMP/apply.json" || true
             cat "$RUNNER_TEMP/apply.json"
             [ "$(jq -r .ok "$RUNNER_TEMP/apply.json")" = true ] || { echo "::error::publish.mjs: $(jq -r '.reason + " " + (.detail // "")' "$RUNNER_TEMP/apply.json")" >&2; exit 1; }
             # Issue #77: the copy PR also points deployment/expected.json at the copy.
             case "$(jq -r .expected "$RUNNER_TEMP/apply.json")" in
               updated) echo "deployment/expected.json: $NAME row now points at $CATALOG_REPO/plugins/$NAME@main." ;;
+              added) echo "deployment/expected.json: added a $NAME row for $CATALOG_REPO; its row for the other catalog stays until that entry is removed." ;;
               unchanged) echo "deployment/expected.json: $NAME row already points at the copy." ;;
               no-file) echo "deployment/expected.json: not in this catalog; skipped." ;;
               no-row) echo "::notice::deployment/expected.json has no row for $NAME; skipped. Add one by hand if the catalog checks need it." ;;
@@ -561,6 +573,9 @@ jobs:
               echo "- Receipt: \`plugins/${NAME}/.publish-receipt.json\`"
               if [ "$(jq -r .replaced "$RUNNER_TEMP/apply.json")" = true ]; then
                 echo "- Replaces the cross-repo entry \`${NAME}\` from the same repo; the plugin id does not change."
+              fi
+              if [ "$catalog_file" = skip ]; then
+                echo "- \`marketplace.json\` is not in this pull request: the catalog sync adds the entry after merge (RWF-008)."
               fi
               echo
               jq -r .note "$RUNNER_TEMP/plan.json"

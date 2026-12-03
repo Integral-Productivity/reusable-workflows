@@ -4,7 +4,8 @@
 
 Accepted — 2026-12-02. Extends the public-bundle pipeline (`marketplace`
 ADR 0002, the public plugin bundles plan). The owner chose this route ("route
-D") for marketplace-internal #118 on 2026-12-02.
+D") for marketplace-internal #118 on 2026-12-02. Decisions 2 and 5 are
+amended by RWF-008 (catalog entries applied after merge).
 
 Provenance: Integral-Productivity/marketplace-internal#118.
 

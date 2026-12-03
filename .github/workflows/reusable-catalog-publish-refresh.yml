@@ -1,0 +1,243 @@
+# Reusable refresh of open review-pending publish branches in a plugin catalog.
+#
+# A plugin's first publish, or a publish with privacy warnings (issue #79),
+# opens a pull request on `publish/<name>-v<x>` and leaves it for the owner to
+# review (reusable-public-bundle.yml). Every publish
+# pull request rewrites `.claude-plugin/marketplace.json`, which catalog.mjs
+# derives from the `plugins/` folders sorted by name, so two first publishes
+# whose plugins sort next to each other conflict as soon as one merges
+# (issue #82). This workflow runs on each push to the catalog's default branch
+# and, for every open `publish/*` pull request from the same repo, merges the
+# default branch in (scripts/public-bundle/refresh.mjs):
+#
+#   up-to-date  nothing to do.
+#   merged      pushes the merge commit.
+#   rebuilt     marketplace.json was the only conflict; it is rebuilt from the
+#               merged tree, and the merge commit is pushed.
+#   conflict    any other path conflicts (deployment/expected.json included,
+#               since its rows need judgment): nothing is pushed, and the job
+#               comments once per default-branch commit on that pull request.
+#
+# It always merges the repository's default branch, even when a manual run is
+# dispatched from another branch, and only into pull requests that target it.
+# `claude/publish-*` branches are not touched: the publish job rebuilds those
+# itself on a conflict. Pushes are ordinary pushes, never forced. A branch that
+# moved while the job ran is skipped and caught by the next run. A push the
+# remote rejects for another reason (most often: the default branch changed a
+# file under .github/workflows/, which the App token may not write) fails the
+# job and comments once per default-branch commit asking for a manual merge.
+#
+# A thin caller in each catalog repo:
+#
+#   name: Refresh publish branches
+#   on:
+#     push:
+#       branches: [main]
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#     pull-requests: read
+#   jobs:
+#     refresh:
+#       uses: Integral-Productivity/reusable-workflows/.github/workflows/reusable-catalog-publish-refresh.yml@v1
+#       secrets:
+#         OP_RELEASER_PUBLIC_TOKEN: ${{ secrets.OP_RELEASER_PUBLIC_TOKEN }}
+#
+# The scripts come from this repo's `v1` tag, written as a literal so that no
+# caller and no pull request can choose which code runs next to the token.
+# Nothing from the catalog or the branches is executed: refresh.mjs only runs
+# git and reads JSON.
+#
+# Secrets (required: false, so a missing one fails at run time with a message)
+#   OP_RELEASER_PUBLIC_TOKEN  scoped 1Password token for the ip-releaser PEM.
+#                             The minted token covers this catalog repo only,
+#                             with contents and pull-request write. A run that
+#                             finds no open publish pull request never reads it.
+
+name: Reusable catalog publish refresh
+
+on:
+  workflow_call:
+    secrets:
+      OP_RELEASER_PUBLIC_TOKEN:
+        description: 'Scoped 1Password token, read-only on the vault that holds only the ip-releaser PEM.'
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CATALOG_OWNER: Integral-Productivity
+
+jobs:
+  refresh:
+    name: Refresh publish branches
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    # One run per catalog at a time. Each run fetches the default branch before
+    # it refreshes, so a run that waited still merges the newest commit.
+    concurrency:
+      group: publish-refresh-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      # Most pushes find no open publish pull request, so check with the default
+      # token before reading the PEM or minting the App token.
+      - name: List open publish pull requests
+        id: prs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$REPO" --state open --base "$DEFAULT_BRANCH" --limit 200 --json number,headRefName,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository | not) | select(.headRefName | startswith("publish/")) | "\(.number) \(.headRefName)"' \
+            > "$RUNNER_TEMP/prs.txt"
+          count="$(wc -l < "$RUNNER_TEMP/prs.txt" | tr -d ' ')"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ "$count" = 0 ]; then echo "No open publish/* pull requests." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Check the inputs
+        if: steps.prs.outputs.count != '0'
+        env:
+          CLIENT_ID: ${{ vars.IP_RELEASER_APP_CLIENT_ID }}
+          OP_TOKEN: ${{ secrets.OP_RELEASER_PUBLIC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLIENT_ID:-}" ]; then echo "::error::vars.IP_RELEASER_APP_CLIENT_ID is not set (org variable, visibility ALL)." >&2; exit 1; fi
+          if [ -z "${OP_TOKEN:-}" ]; then echo "::error::secrets.OP_RELEASER_PUBLIC_TOKEN is empty. The caller must forward it." >&2; exit 1; fi
+
+      - name: Read ip-releaser App PEM from 1Password
+        id: pem
+        if: steps.prs.outputs.count != '0'
+        uses: Integral-Productivity/reusable-workflows/.github/actions/read-pem-from-1p@cacdc8f4e0bad8d079da06688f6275c3a0ae7a85 # main 2026-10-22
+        with:
+          op-service-account-token: ${{ secrets.OP_RELEASER_PUBLIC_TOKEN }}
+          item-path: op://ip-automation-public/ip-releaser/private_key
+
+      - name: Generate an ip-releaser token for this catalog
+        id: app-token
+        if: steps.prs.outputs.count != '0'
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.IP_RELEASER_APP_CLIENT_ID }}
+          private-key: ${{ steps.pem.outputs.private-key }}
+          owner: ${{ env.CATALOG_OWNER }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout the catalog
+        if: steps.prs.outputs.count != '0'
+        uses: actions/checkout@v6
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: catalog
+          fetch-depth: 0
+
+      - name: Checkout public-bundle scripts
+        if: steps.prs.outputs.count != '0'
+        uses: actions/checkout@v6
+        with:
+          repository: Integral-Productivity/reusable-workflows
+          ref: v1
+          path: rw
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        if: steps.prs.outputs.count != '0'
+        with:
+          node-version: '22'
+
+      - name: Refresh each open publish branch
+        if: steps.prs.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          # The default branch, never the ref the run started from: a manual run
+          # dispatched from another branch must not merge that branch.
+          base: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          refresh="$GITHUB_WORKSPACE/rw/scripts/public-bundle/refresh.mjs"
+          cd catalog
+          git fetch --quiet origin "$base" "+refs/heads/publish/*:refs/remotes/origin/publish/*"
+          base_sha="$(git rev-parse "origin/$base")"
+          short_sha="${base_sha:0:7}"
+          bot_id="$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          {
+            echo "## Publish branch refresh (${base} @ ${short_sha})"
+            echo
+            echo "| Pull request | Branch | Result |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Posts the text on stdin to the pull request unless a comment for this
+          # default-branch commit and kind is already there.
+          comment_once() {
+            local number="$1" kind="$2" marker bodies
+            marker="<!-- publish-refresh:${kind}:${base_sha} -->"
+            # Capture first: grep -q closing the pipe early would fail it under pipefail.
+            bodies="$(gh api "repos/${REPO}/issues/${number}/comments" --paginate --jq '.[].body')"
+            if grep -qF "$marker" <<< "$bodies"; then
+              echo "#${number}: ${kind} already reported for ${short_sha}."
+              return
+            fi
+            { echo "$marker"; cat; } > "$RUNNER_TEMP/comment.md"
+            gh pr comment "$number" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
+          }
+
+          failed=0
+          # The list is read on fd 3 so no command in the loop can consume it from stdin.
+          while read -r number branch <&3; do
+            out="$(node "$refresh" --dir . --branch "$branch" --base "$base")" || { echo "::error::#${number}: $out"; failed=1; echo "| #${number} | \`${branch}\` | error |" >> "$GITHUB_STEP_SUMMARY"; continue; }
+            result="$(jq -r .result <<< "$out")"
+            case "$result" in
+              up-to-date) ;;
+              merged|rebuilt)
+                if git push --quiet origin "HEAD:refs/heads/${branch}" 2> "$RUNNER_TEMP/push.err"; then
+                  echo "#${number} ${branch}: ${result}, pushed."
+                elif [ "$(git ls-remote origin "refs/heads/${branch}" | cut -f1)" != "$(git rev-parse "origin/${branch}")" ]; then
+                  result="skipped (branch moved)"
+                  echo "::notice::#${number} ${branch} moved during the run; the next run picks it up."
+                else
+                  # A rejection that repeats every run, for example main changed a
+                  # file under .github/workflows/ and the App token has no
+                  # workflows permission. Report it rather than retry it.
+                  result="push rejected"
+                  failed=1
+                  echo "::error::#${number} ${branch}: push rejected: $(tr '\n' ' ' < "$RUNNER_TEMP/push.err")"
+                  {
+                    echo "The refresh job merged \`${base}\` (${short_sha}) into this branch but could not push the result:"
+                    echo
+                    echo '```'
+                    cat "$RUNNER_TEMP/push.err"
+                    echo '```'
+                    echo
+                    if grep -qi 'workflow' "$RUNNER_TEMP/push.err"; then
+                      echo "\`${base}\` changed a file under \`.github/workflows/\`, which the job's token may not write."
+                    fi
+                    echo "Merge \`${base}\` into the branch by hand."
+                  } | comment_once "$number" push-rejected
+                fi
+                ;;
+              conflict)
+                detail="$(jq -r '.detail // empty' <<< "$out")"
+                {
+                  echo "This branch conflicts with \`${base}\` (${short_sha}) in a file the refresh job does not resolve on its own:"
+                  echo
+                  jq -r '.paths[] | "- `\(.)`"' <<< "$out"
+                  if [ -n "$detail" ]; then echo; echo "Detail: ${detail}"; fi
+                  echo
+                  echo "Merge \`${base}\` into the branch and resolve these by hand. \`marketplace.json\` alone is rebuilt automatically."
+                } | comment_once "$number" conflict
+                ;;
+            esac
+            echo "| #${number} | \`${branch}\` | ${result} |" >> "$GITHUB_STEP_SUMMARY"
+          done 3< "$RUNNER_TEMP/prs.txt"
+          exit "$failed"

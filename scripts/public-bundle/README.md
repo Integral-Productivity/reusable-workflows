@@ -14,6 +14,7 @@ Design: `marketplace` ADR 0002 (public plugin copies live in catalog folders).
 | `catalog.mjs` | done | Regenerate a catalog's `marketplace.json` from its `plugins/<name>/` folders, keeping entries with other sources |
 | `publish.mjs` | done | Put a checked copy into a catalog checkout with its receipt (and point the plugin's `deployment/expected.json` row at the copy, when the catalog has one), take one out, or find the folders a source repo published |
 | `integrity.mjs` | done | Audit a public catalog: every folder has a passing receipt for its version, its digest matches, and `marketplace.json` matches the folders; other sources only warn. Weekly, list folders whose source is no longer public for this catalog |
+| `sync.mjs` | done | Rebuild a catalog's `marketplace.json` on main after a merge and push one commit, retrying from the new tip on a lost race (RWF-008, #85) |
 | `merge-driver.mjs` | done | Git merge driver for `marketplace.json`: merges the entries by name, so two publish branches that add neighbouring plugins merge without a conflict (#84) |
 
 ## The classification file
@@ -72,8 +73,34 @@ and the rules for each job.
   folder. The catalog integrity check reads it.
 - A held copy opens or updates one issue in the source repo, titled
   `Public copy held: <tag>`.
+- In a catalog with the caller `.github/workflows/catalog-sync.yml`, the pull
+  request holds the folder and receipt only (`publish.mjs apply --catalog-file
+  skip`); the catalog sync adds the entry after merge (RWF-008).
 - Run it by hand with `dry-run: true` to see the planned catalog diff without
   pushing anything.
+
+## The publish branch refresh workflow
+
+`.github/workflows/reusable-catalog-publish-refresh.yml` keeps open first-publish
+pull requests mergeable. Every publish pull request rewrites `marketplace.json`,
+so two first publishes whose plugins sort next to each other conflict once one
+merges. On each push to a catalog's `main`, the workflow runs `refresh.mjs` on
+every open `publish/*` pull request from the same repo:
+
+- It merges `main` into the branch and pushes the merge commit.
+- When `marketplace.json` is the only conflict, it takes `main`'s side, drops
+  cross-repo entries that now have a `plugins/` folder, and rebuilds the file
+  with `catalog.mjs`. The plugin folders and their receipts stay byte-identical.
+- Any other conflict, `deployment/expected.json` included, is left for a person:
+  nothing is pushed, and the pull request gets one comment per `main` commit
+  naming the files.
+- A push the remote rejects, most often because `main` changed a file under
+  `.github/workflows/` and the ip-releaser token may not write workflows, fails
+  the run and asks on the pull request for a manual merge, once per `main`
+  commit.
+
+It always merges the default branch, even from a manual run started elsewhere. It never touches `claude/publish-*` branches, which the publish job rebuilds
+itself. The workflow header holds the caller.
 
 ## The catalog integrity workflow
 
@@ -82,7 +109,19 @@ catalog on every pull request, every push to `main` and weekly. The private
 catalogs use `catalog: private`, which runs the audit only. On a public catalog the
 weekly run also opens a removal pull request for reclassified plugins. A source repo it
 cannot read is never removed; the run fails instead. The workflow header holds the
-caller.
+caller. A catalog that runs the catalog sync passes `catalog-sync: true`: on pull
+request and push runs a stale `marketplace.json` is then a warning
+(`integrity.mjs audit --stale warn`), and on scheduled runs it stays an error.
+
+## The catalog sync
+
+`.github/workflows/reusable-catalog-sync.yml` applies catalog entries after
+merge (RWF-008, #85). A catalog calls it from
+`.github/workflows/catalog-sync.yml` on each push to main that touches
+`plugins/**`; the workflow header holds the caller. It runs `sync.mjs`, which
+fetches main, rebuilds `marketplace.json` and, when it changed, pushes one
+commit with an ip-releaser App token. A lost race starts again from the new
+tip. The App must be on the bypass list of main's ruleset in that catalog.
 
 ## Merging catalog branches
 
