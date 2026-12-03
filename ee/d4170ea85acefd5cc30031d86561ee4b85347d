@@ -1,0 +1,21 @@
+scripts/public-bundle/refresh.test.mjs
+  s_28ca77d35c936d::t_3644c3c3e96f5c 1-192
+scripts/public-bundle/refresh.mjs
+  s_28ca77d35c936d::t_1b90c6ea67adc2 1-102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eed4170ea85acefd5cc30031d86561ee4b85347d",
+  "prompts": {},
+  "sessions": {
+    "s_28ca77d35c936d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01707c2-fed5-4d15-8b7b-51cdcf86c7a6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Kraig Parkinson <kraigparkinson@integralproductivity.com>"
+    }
+  }
+}
