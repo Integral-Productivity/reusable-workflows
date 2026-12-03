@@ -83,3 +83,28 @@ export function ghVisibility(repo) {
   if (r.status === 0) return r.stdout.trim() || null;
   return /HTTP 404/.test(r.stderr) ? 'private' : null;
 }
+
+// G2 (RWF-009 decision 7): the claude.ai account skips cross-repo sources that
+// point at a repo it cannot see, so every cross-repo entry must be public.
+// mode 'warn' reports every finding, unreadable visibility included, as a
+// warning, so turning it on can never turn a catalog red. 'error' reports
+// errors and fails closed on unreadable visibility. items: [{ plugin, source }] for cross-repo entries only.
+export const CROSS_REPO_MODES = ['warn', 'error'];
+
+export function checkCrossRepoPublic(items, mode, visibility = ghVisibility) {
+  if (!CROSS_REPO_MODES.includes(mode)) throw new Error(`unknown cross-repo-public mode '${mode}' (use warn or error)`);
+  const cache = new Map();
+  const errors = [];
+  const warnings = [];
+  for (const { plugin, source } of items) {
+    const repo = repoOf(source);
+    if (!repo) continue; // outside GitHub: visibility does not apply
+    if (!cache.has(repo)) cache.set(repo, visibility(repo));
+    const v = cache.get(repo);
+    let finding;
+    if (v === null || v === undefined) finding = { plugin, rule: 'sourcing-unreadable', detail: `could not read the visibility of ${repo}` };
+    else if (v !== 'public') finding = { plugin, rule: 'cross-repo-not-public', detail: `${repo} is ${v}; the account skips it` };
+    if (finding) (mode === 'error' ? errors : warnings).push(finding);
+  }
+  return { errors, warnings };
+}

@@ -41,6 +41,15 @@ entries (`other-source`), so a plugin in the wrong catalog merged green.
 6. **Fail closed.** Any other read failure is an error
    (`sourcing-unreadable`), never a pass.
 
+7. **Cross-repo entries must be public (G2).** The claude.ai account skips a
+   cross-repo source that points at a private repo (tested 2026-12-02), so
+   the plugin never loads and nothing reports it. `--cross-repo-public
+   warn|error` (workflow input `cross-repo-public`) flags each such entry as
+   `cross-repo-not-public`. Copied folders are not cross-repo and are exempt.
+   marketplace-internal starts with `warn`, because `praxis` stays a private
+   cross-repo entry until its copy lands; it moves to `error` after that.
+   The owner chose this guard on 2026-12-03 (brainstorm option G1 + G2).
+
 ## Consequences
 
 - New error rules: `sourcing-third-party`, `sourcing-first-party`,

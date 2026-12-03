@@ -27,6 +27,8 @@
 //   node integrity.mjs audit <catalog-dir> [--stale error|warn]
 //     [--sourcing first-party-public|first-party|third-party]   (RWF-009;
 //     first-party-public reads repo visibility with `gh api`, so GH_TOKEN must be set)
+//     [--cross-repo-public warn|error]   (RWF-009 decision 7: cross-repo entries
+//     must point at public repos, or the account skips them)
 //   node integrity.mjs reclassify <catalog-dir> --catalog core|labs
 //     (reads with `gh api`, so GH_TOKEN must be able to read the source repos)
 // Prints the result as JSON. audit exits 1 when it found an error.
@@ -39,7 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { CATALOG_PATH, FOLDER_ROOT, generate, isFolderEntry, render } from './catalog.mjs';
 import { CATALOGS, evaluate, FILE_PATH } from './classification.mjs';
 import { digest, RECEIPT } from './publish.mjs';
-import { checkSourcing, ghVisibility, POLICIES } from './sourcing.mjs';
+import { checkCrossRepoPublic, checkSourcing, CROSS_REPO_MODES, ghVisibility, POLICIES } from './sourcing.mjs';
 
 const RECEIPT_FIELDS = ['sourceRepo', 'version', 'commit', 'tagTime', 'checkVersion', 'checkResult', 'digest'];
 
@@ -82,6 +84,7 @@ function checkFolder(dir, name) {
 // opts.visibility: replaces the GitHub lookup, for tests.
 export function audit(dir, opts = {}) {
   if (opts.sourcing && !POLICIES[opts.sourcing]) throw new Error(`unknown sourcing policy '${opts.sourcing}'`);
+  if (opts.crossRepoPublic && !CROSS_REPO_MODES.includes(opts.crossRepoPublic)) throw new Error(`unknown cross-repo-public mode '${opts.crossRepoPublic}'`);
   const staleAs = opts.stale === 'warn' ? 'warn' : 'error';
   const errors = [];
   let generated;
@@ -116,6 +119,12 @@ export function audit(dir, opts = {}) {
       }
     }
     errors.push(...checkSourcing(items, opts.sourcing, opts.visibility ?? ghVisibility));
+  }
+  if (opts.crossRepoPublic) {
+    const items = generated.plugins.filter((e) => !isFolderEntry(e)).map((e) => ({ plugin: e.name, source: e.source }));
+    const r = checkCrossRepoPublic(items, opts.crossRepoPublic, opts.visibility ?? ghVisibility);
+    errors.push(...r.errors);
+    warnings.push(...r.warnings);
   }
   return { ok: errors.length === 0, errors, warnings, checked };
 }
@@ -160,6 +169,7 @@ function parseFlags(rest) {
     if (k === '--stale' && ['error', 'warn'].includes(v)) flags.stale = v;
     else if (k === '--sourcing' && v in POLICIES) flags.sourcing = v;
     else if (k === '--catalog' && CATALOGS.includes(v)) flags.catalog = v;
+    else if (k === '--cross-repo-public' && CROSS_REPO_MODES.includes(v)) flags.crossRepoPublic = v;
     else return null;
   }
   return flags;
@@ -174,12 +184,12 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return r.ok ? 0 : 1;
   }
-  if (cmd === 'reclassify' && flags?.catalog && !flags.stale && !flags.sourcing) {
+  if (cmd === 'reclassify' && flags?.catalog && !flags.stale && !flags.sourcing && !flags.crossRepoPublic) {
     r = reclassify(dir, flags.catalog, ghRead);
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return 0;
   }
-  process.stderr.write(`usage: integrity.mjs audit <catalog-dir> [--stale error|warn] [--sourcing ${Object.keys(POLICIES).join('|')}] | reclassify <catalog-dir> --catalog core|labs\n`);
+  process.stderr.write(`usage: integrity.mjs audit <catalog-dir> [--stale error|warn] [--sourcing ${Object.keys(POLICIES).join('|')}] [--cross-repo-public warn|error] | reclassify <catalog-dir> --catalog core|labs\n`);
   return 2;
 }
 

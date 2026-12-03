@@ -103,3 +103,44 @@ test('no sourcing input keeps today\'s behaviour: third party only warns', () =>
 test('an unknown policy is a usage error', () => {
   assert.throws(() => audit(catalog([]), { sourcing: 'everyone' }), /unknown sourcing policy/);
 });
+
+// G2: cross-repo sources must be public, or the account skips them.
+test('G2 warn: a private cross-repo entry only warns', () => {
+  const r = audit(catalog([gh(FIRST)]), { crossRepoPublic: 'warn', visibility: seen({}) });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.warnings.filter((w) => w.rule !== 'other-source').map((w) => `${w.plugin}:${w.rule}`), [
+    'demo-claude-plugin:cross-repo-not-public',
+  ]);
+});
+
+test('G2 error: a private cross-repo entry fails; a public one passes', () => {
+  const pub = 'Integral-Productivity/public-claude-plugin';
+  const r = audit(catalog([gh(FIRST), gh(pub)]), {
+    crossRepoPublic: 'error',
+    visibility: seen({ [pub.toLowerCase()]: 'public' }),
+  });
+  assert.deepEqual(rules(r), ['demo-claude-plugin:cross-repo-not-public']);
+});
+
+test('G2 error: unreadable visibility fails closed', () => {
+  const r = audit(catalog([gh(FIRST)]), { crossRepoPublic: 'error', visibility: () => null });
+  assert.deepEqual(rules(r), ['demo-claude-plugin:sourcing-unreadable']);
+});
+
+test('G2 warn: unreadable visibility only warns, so warn mode never turns a catalog red', () => {
+  const r = audit(catalog([gh(FIRST)]), { crossRepoPublic: 'warn', visibility: () => null });
+  assert.equal(r.ok, true);
+  assert.ok(r.warnings.some((w) => w.rule === 'sourcing-unreadable'));
+});
+
+test('G2: a copied folder is not a cross-repo source', () => {
+  const cat = catalog();
+  const meta = { sourceRepo: FIRST, tag: 'v1.0.0', commit: 'a'.repeat(40), tagTime: '2026-10-22T10:00:00Z', checkVersion: 'b'.repeat(40) };
+  assert.equal(apply(cat, plugin(), meta).ok, true);
+  const r = audit(cat, { crossRepoPublic: 'error', visibility: seen({}) });
+  assert.equal(r.ok, true);
+});
+
+test('G2: an unknown mode is a usage error', () => {
+  assert.throws(() => audit(catalog([]), { crossRepoPublic: 'maybe' }), /cross-repo-public/);
+});

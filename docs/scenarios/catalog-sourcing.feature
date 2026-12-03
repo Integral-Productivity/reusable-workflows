@@ -54,3 +54,23 @@ Feature: Each plugin catalog serves only plugins from its allowed kind of source
     And an entry from a third-party repo
     When the catalog integrity audit runs
     Then the audit passes with an "other-source" warning only
+
+  Scenario: The internal catalog flags a cross-repo plugin from a private repo (G2)
+    The claude.ai account skips cross-repo sources that point at private repos,
+    so such a plugin never loads. The check starts as a warning.
+    Given a catalog audited with cross-repo-public "warn"
+    And a cross-repo entry whose repo GitHub reports as not public
+    When the catalog integrity audit runs
+    Then the audit passes with a "cross-repo-not-public" warning for that entry
+
+  Scenario: A copied folder is not a cross-repo source (G2)
+    Given a catalog audited with cross-repo-public "error"
+    And a copied folder whose receipt names a private repo
+    When the catalog integrity audit runs
+    Then the audit passes
+
+  Scenario: The cross-repo rule can fail the audit once the catalog is clean (G2)
+    Given a catalog audited with cross-repo-public "error"
+    And a cross-repo entry whose repo GitHub reports as not public
+    When the catalog integrity audit runs
+    Then the audit fails with rule "cross-repo-not-public" for that entry
