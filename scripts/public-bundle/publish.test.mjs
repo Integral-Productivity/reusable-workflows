@@ -188,3 +188,86 @@ test('a later publish over an existing folder reports replaced false', () => {
   assert.equal(r.ok, true);
   assert.equal(r.replaced, false);
 });
+
+// Issue #77: the copy PR also points the catalog's deployment/expected.json row at the copy.
+const EXPECTED = 'deployment/expected.json';
+const expectedFile = (plugins) =>
+  `${JSON.stringify({ catalogs: { internal: { repo: 'Integral-Productivity/marketplace-internal' } }, plugins }, null, 2)}\n`;
+const CATALOG_META = { ...META, catalogRepo: 'Integral-Productivity/marketplace-internal' };
+
+test('a publish updates the plugin row in deployment/expected.json to the copy', () => {
+  const other = { name: 'other', catalog: 'internal', source: { repo: 'Integral-Productivity/other-claude-plugin', ref: 'stable' } };
+  const row = { name: 'demo', pluginName: 'demo', catalog: 'internal', source: { repo: 'Integral-Productivity/demo-claude-plugin', sha: 'c'.repeat(40) }, sourcePublic: false };
+  const cat = catalog([], { [EXPECTED]: expectedFile([other, row]) });
+  const r = apply(cat, plugin(), CATALOG_META);
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(r.expected, 'updated');
+  const plugins = JSON.parse(read(cat, EXPECTED)).plugins;
+  assert.deepEqual(plugins[0], other);
+  assert.deepEqual(plugins[1], {
+    ...row,
+    source: { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' },
+  });
+  assert.equal(read(cat, EXPECTED), expectedFile(plugins));
+});
+
+test('a row that already points at the copy is left unchanged', () => {
+  const row = { name: 'demo', source: { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' } };
+  const cat = catalog([], { [EXPECTED]: expectedFile([row]) });
+  const before = read(cat, EXPECTED);
+  const r = apply(cat, plugin(), CATALOG_META);
+  assert.equal(r.expected, 'unchanged');
+  assert.equal(read(cat, EXPECTED), before);
+});
+
+test('a catalog without deployment/expected.json publishes unchanged and says so', () => {
+  const cat = catalog();
+  const r = apply(cat, plugin(), CATALOG_META);
+  assert.equal(r.ok, true);
+  assert.equal(r.expected, 'no-file');
+  assert.equal(existsSync(join(cat, EXPECTED)), false);
+});
+
+test('an expected.json without a row for the plugin is left as it was', () => {
+  const cat = catalog([], { [EXPECTED]: expectedFile([{ name: 'other', source: { repo: 'x/y', ref: 'stable' } }]) });
+  const before = read(cat, EXPECTED);
+  const r = apply(cat, plugin(), CATALOG_META);
+  assert.equal(r.ok, true);
+  assert.equal(r.expected, 'no-row');
+  assert.equal(read(cat, EXPECTED), before);
+});
+
+test('without a catalog repo the expected.json row is not touched', () => {
+  const row = { name: 'demo', source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'stable' } };
+  const cat = catalog([], { [EXPECTED]: expectedFile([row]) });
+  const before = read(cat, EXPECTED);
+  const r = apply(cat, plugin(), META);
+  assert.equal(r.ok, true);
+  assert.equal(r.expected, 'no-catalog-repo');
+  assert.equal(read(cat, EXPECTED), before);
+});
+
+test('an unreadable expected.json fails the publish, and nothing changes', () => {
+  const cat = catalog([], { [EXPECTED]: '{ not json' });
+  const before = read(cat, '.claude-plugin/marketplace.json');
+  const r = apply(cat, plugin(), CATALOG_META);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'expected-invalid');
+  assert.equal(read(cat, '.claude-plugin/marketplace.json'), before);
+  assert.equal(existsSync(join(cat, 'plugins/demo')), false);
+});
+
+test('a row listed under another catalog moves to the catalog that now holds the copy', () => {
+  const doc = {
+    catalogs: { internal: { repo: 'Integral-Productivity/marketplace-internal' }, labs: { repo: 'Integral-Productivity/marketplace-labs' } },
+    plugins: [{ name: 'demo', catalog: 'labs', source: { repo: 'Integral-Productivity/demo-claude-plugin', ref: 'main' } }],
+  };
+  const cat = catalog([], { [EXPECTED]: `${JSON.stringify(doc, null, 2)}\n` });
+  const r = apply(cat, plugin(), CATALOG_META);
+  assert.equal(r.expected, 'updated');
+  assert.deepEqual(JSON.parse(read(cat, EXPECTED)).plugins[0], {
+    name: 'demo',
+    catalog: 'internal',
+    source: { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' },
+  });
+});
