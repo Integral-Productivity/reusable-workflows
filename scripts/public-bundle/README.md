@@ -14,6 +14,7 @@ Design: `marketplace` ADR 0002 (public plugin copies live in catalog folders).
 | `catalog.mjs` | done | Regenerate a catalog's `marketplace.json` from its `plugins/<name>/` folders, keeping entries with other sources |
 | `publish.mjs` | done | Put a checked copy into a catalog checkout with its receipt (and point the plugin's `deployment/expected.json` row at the copy, when the catalog has one), take one out, or find the folders a source repo published |
 | `integrity.mjs` | done | Audit a public catalog: every folder has a passing receipt for its version, its digest matches, and `marketplace.json` matches the folders; other sources only warn. Weekly, list folders whose source is no longer public for this catalog |
+| `merge-driver.mjs` | done | Git merge driver for `marketplace.json`: merges the entries by name, so two publish branches that add neighbouring plugins merge without a conflict (#84) |
 
 ## The classification file
 
@@ -80,3 +81,30 @@ catalogs use `catalog: private`, which runs the audit only. On a public catalog 
 weekly run also opens a removal pull request for reclassified plugins. A source repo it
 cannot read is never removed; the run fails instead. The workflow header holds the
 caller.
+
+## Merging catalog branches
+
+`marketplace.json` is derived from `plugins/` and sorted by name, so two
+publish branches that add plugins next to each other change the same lines and
+git's text merge conflicts (#82). `merge-driver.mjs` merges the file as data
+instead: entries by name, other keys one by one. A change on one side wins; the
+same entry changed differently on both sides is still a conflict.
+
+A catalog repo marks the file in `.gitattributes`:
+
+```
+.claude-plugin/marketplace.json merge=catalog
+```
+
+Each clone that merges catalog branches, locally or in a job, then configures
+the driver once. Point it at a checkout of this repo:
+
+```sh
+git config merge.catalog.name "Catalog marketplace.json merge driver"
+git config merge.catalog.driver "node /path/to/reusable-workflows/scripts/public-bundle/merge-driver.mjs %O %A %B %P"
+```
+
+Without the config, git ignores the attribute and falls back to its text merge,
+so the attribute is safe to commit before every clone has the driver. After a
+merge, `node catalog.mjs <catalog-dir> --check` proves the file matches the
+folders; the catalog integrity check runs the same test on the pull request.
