@@ -91,3 +91,50 @@ test('write then stale: a written catalog is current, an edited one is stale', (
   assert.ok(text.endsWith('}\n'));
   assert.match(text, /\n {2}"plugins"/);
 });
+
+// RWF-008: publish PRs no longer rewrite marketplace.json, so the generator
+// applies RWF-007 decision 5 itself when it rebuilds the file after merge.
+test('a cross-repo entry is replaced by a folder whose receipt names the same source repo', () => {
+  const dir = catalog(
+    [
+      { name: 'other', source: { source: 'github', repo: 'demo/other', ref: 'stable' } },
+      { name: 'demo', source: { source: 'github', repo: 'Demo/Demo-Claude-Plugin', ref: 'stable' } },
+    ],
+    {
+      'plugins/demo/.claude-plugin/plugin.json': manifest('demo'),
+      'plugins/demo/.publish-receipt.json': JSON.stringify({ sourceRepo: 'demo/demo-claude-plugin' }),
+    },
+  );
+  assert.deepEqual(generate(dir).plugins.map((p) => [p.name, typeof p.source === 'string' ? p.source : p.source.source]), [
+    ['other', 'github'],
+    ['demo', './plugins/demo'],
+  ]);
+});
+
+test('a git-subdir or url entry from the same source repo is also replaced', () => {
+  for (const source of [
+    { source: 'git-subdir', url: 'https://github.com/demo/demo-claude-plugin.git', path: 'plugins/demo' },
+    { source: 'url', url: 'https://github.com/demo/demo-claude-plugin' },
+  ]) {
+    const dir = catalog([{ name: 'demo', source }], {
+      'plugins/demo/.claude-plugin/plugin.json': manifest('demo'),
+      'plugins/demo/.publish-receipt.json': JSON.stringify({ sourceRepo: 'demo/demo-claude-plugin' }),
+    });
+    assert.deepEqual(generate(dir).plugins.map((p) => p.source), ['./plugins/demo']);
+  }
+});
+
+test('a cross-repo entry from another repo still blocks a folder of the same name', () => {
+  const dir = catalog([{ name: 'demo', source: { source: 'github', repo: 'someone/else' } }], {
+    'plugins/demo/.claude-plugin/plugin.json': manifest('demo'),
+    'plugins/demo/.publish-receipt.json': JSON.stringify({ sourceRepo: 'demo/demo-claude-plugin' }),
+  });
+  assert.throws(() => generate(dir), /"demo" is already listed with another source/);
+});
+
+test('a folder with no receipt does not replace a cross-repo entry', () => {
+  const dir = catalog([{ name: 'demo', source: { source: 'github', repo: 'demo/demo-claude-plugin' } }], {
+    'plugins/demo/.claude-plugin/plugin.json': manifest('demo'),
+  });
+  assert.throws(() => generate(dir), /already listed with another source/);
+});

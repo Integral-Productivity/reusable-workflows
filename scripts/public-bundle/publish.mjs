@@ -6,6 +6,9 @@
 // apply   replaces plugins/<name>/ with the copy, writes the receipt, and
 //         regenerates marketplace.json with catalog.mjs. The copy must already
 //         have passed build.mjs and check.mjs: this script does not re-check it.
+//         With --catalog-file skip (a catalog that runs the post-merge sync,
+//         RWF-008), it leaves marketplace.json alone and only proves that
+//         catalog.mjs accepts the folder; the result says catalogFile: skipped.
 // remove  deletes plugins/<name>/ and regenerates marketplace.json.
 // find    lists the folders whose receipt names a source repo, so a plugin
 //         that is no longer public can be found in any catalog.
@@ -42,7 +45,7 @@
 // Usage:
 //   node publish.mjs apply --catalog <dir> --copy <dir> --source-repo <owner/name>
 //        --tag <vX.Y.Z> --commit <sha> --tag-time <iso> --check-version <sha>
-//        [--catalog-repo <owner/name>]
+//        [--catalog-repo <owner/name>] [--catalog-file skip]
 //   node publish.mjs remove --catalog <dir> --name <plugin>
 //   node publish.mjs find --catalog <dir> --source-repo <owner/name>
 // Prints the result as JSON. Exit 0 = done, 1 = failed, 2 = usage.
@@ -52,21 +55,13 @@ import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CATALOG_PATH, FOLDER_ROOT, isFolderEntry, NAME, render, write as writeCatalog } from './catalog.mjs';
+import { CATALOG_PATH, FOLDER_ROOT, generate, isFolderEntry, NAME, RECEIPT, render, sourceRepoOf, write as writeCatalog } from './catalog.mjs';
 
-export const RECEIPT = '.publish-receipt.json';
+export { RECEIPT, sourceRepoOf };
 export const EXPECTED_PATH = 'deployment/expected.json';
 const FIELDS = ['sourceRepo', 'tag', 'commit', 'tagTime', 'checkVersion'];
 
 const fail = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}) });
-
-// The `owner/name` a cross-repo source points at, in lower case, or null.
-export function sourceRepoOf(source) {
-  if (!source || typeof source !== 'object') return null;
-  if (typeof source.repo === 'string') return source.repo.toLowerCase();
-  const m = typeof source.url === 'string' && source.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i);
-  return m ? m[1].toLowerCase() : null;
-}
 
 function listFiles(root) {
   const files = [];
@@ -105,9 +100,11 @@ function readManifest(copy) {
 }
 
 // Regenerates the catalog; on failure, puts back the files it was given.
-function regenerate(catalog, restore) {
+// With write false (RWF-008), only proves the generator accepts the folder.
+function regenerate(catalog, restore, write = true) {
   try {
-    writeCatalog(catalog);
+    if (write) writeCatalog(catalog);
+    else generate(catalog);
     return null;
   } catch (e) {
     restore();
@@ -171,7 +168,8 @@ export function apply(catalog, copy, meta) {
   if (same && sourceRepoOf(same.source) !== meta.sourceRepo.toLowerCase()) {
     return fail('name-taken', `"${name}" is listed with a source from another repo`);
   }
-  if (same) writeFileSync(join(catalog, CATALOG_PATH), render({ ...current, plugins: entries.filter((e) => e !== same) }));
+  const catalogFile = meta.catalogFile !== false;
+  if (same && catalogFile) writeFileSync(join(catalog, CATALOG_PATH), render({ ...current, plugins: entries.filter((e) => e !== same) }));
   const backup = firstPublish ? null : join(mkdtempSync(join(tmpdir(), 'publish-backup-')), name);
   if (backup) renameSync(folder, backup);
   cpSync(copy, folder, { recursive: true });
@@ -190,11 +188,11 @@ export function apply(catalog, copy, meta) {
     if (backup) renameSync(backup, folder);
     if (!hadRoot) rmSync(join(catalog, FOLDER_ROOT), { recursive: true, force: true });
     writeFileSync(join(catalog, CATALOG_PATH), catalogBefore);
-  });
+  }, catalogFile);
   if (backup) rmSync(backup, { recursive: true, force: true });
   if (failed) return failed;
   const expected = updateExpected(catalog, reg.expected, name, meta.catalogRepo);
-  return { ok: true, name, version, firstPublish, replaced: Boolean(same), expected };
+  return { ok: true, name, version, firstPublish, replaced: Boolean(same), expected, catalogFile: catalogFile ? 'written' : 'skipped' };
 }
 
 export function remove(catalog, name) {
@@ -238,6 +236,7 @@ function main(argv) {
       tagTime: a['tag-time'],
       checkVersion: a['check-version'],
       catalogRepo: a['catalog-repo'],
+      catalogFile: a['catalog-file'] !== 'skip',
     });
   } else if (cmd === 'remove' && a.catalog && a.name) {
     r = remove(a.catalog, a.name);

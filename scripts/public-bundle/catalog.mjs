@@ -9,6 +9,13 @@
 // are, in their order, before the folder entries. A folder entry whose folder
 // is gone is dropped, which is how a removal reaches the catalog.
 //
+// A cross-repo entry (`github`, `git-subdir` or `url` source) whose name has a
+// folder is dropped when the folder's receipt names the same source repo: the
+// plugin moved from a cross-repo entry to a copy and keeps its name and id
+// (RWF-007 decision 5). The generator does this, not only publish.mjs, because
+// publish pull requests in a synced catalog no longer write this file; the
+// post-merge sync rebuilds it (RWF-008).
+//
 // Throws, so the caller fails, when a folder has no readable plugin.json, when
 // the manifest's name differs from its folder or has no version, when a
 // folder's name is already listed with another source, or when plugins/ holds
@@ -27,6 +34,25 @@ import { fileURLToPath } from 'node:url';
 export const FOLDER_ROOT = 'plugins';
 export const CATALOG_PATH = '.claude-plugin/marketplace.json';
 export const NAME = /^[a-z0-9][a-z0-9-]*$/;
+export const RECEIPT = '.publish-receipt.json';
+
+// The `owner/name` a cross-repo source points at, in lower case, or null.
+export function sourceRepoOf(source) {
+  if (!source || typeof source !== 'object') return null;
+  if (typeof source.repo === 'string') return source.repo.toLowerCase();
+  const m = typeof source.url === 'string' && source.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+// The source repo a folder's receipt names, in lower case, or null.
+function receiptRepo(dir, name) {
+  try {
+    const r = JSON.parse(readFileSync(join(dir, FOLDER_ROOT, name, RECEIPT), 'utf8'));
+    return typeof r?.sourceRepo === 'string' ? r.sourceRepo.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
 
 export const isFolderEntry = (entry) => typeof entry?.source === 'string' && entry.source.startsWith(`./${FOLDER_ROOT}/`);
 
@@ -53,9 +79,10 @@ function folderEntry(dir, name) {
 
 export function generate(dir) {
   const current = readJson(join(dir, CATALOG_PATH), CATALOG_PATH);
-  const kept = (Array.isArray(current.plugins) ? current.plugins : []).filter((e) => !isFolderEntry(e));
   const root = join(dir, FOLDER_ROOT);
   const names = existsSync(root) ? readdirSync(root).sort() : [];
+  const movedToCopy = (e) => names.includes(e?.name) && sourceRepoOf(e.source) !== null && sourceRepoOf(e.source) === receiptRepo(dir, e.name);
+  const kept = (Array.isArray(current.plugins) ? current.plugins : []).filter((e) => !isFolderEntry(e) && !movedToCopy(e));
   const folders = names.map((name) => {
     if (!lstatSync(join(root, name)).isDirectory()) throw new Error(`${FOLDER_ROOT}/${name} is not a folder`);
     if (kept.some((e) => e.name === name)) throw new Error(`"${name}" is already listed with another source`);

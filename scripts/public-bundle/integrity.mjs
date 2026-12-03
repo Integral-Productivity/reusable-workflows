@@ -24,7 +24,7 @@
 // contents.
 //
 // Usage:
-//   node integrity.mjs audit <catalog-dir>
+//   node integrity.mjs audit <catalog-dir> [--stale error|warn]
 //   node integrity.mjs reclassify <catalog-dir> --catalog core|labs
 //     (reads with `gh api`, so GH_TOKEN must be able to read the source repos)
 // Prints the result as JSON. audit exits 1 when it found an error.
@@ -72,7 +72,11 @@ function checkFolder(dir, name) {
   return errors;
 }
 
-export function audit(dir) {
+// opts.stale: 'error' (default) or 'warn'. A catalog with the post-merge sync
+// (RWF-008) audits pull requests and pushes with 'warn': publish pull requests
+// do not carry marketplace.json, and the sync rebuilds it on main.
+export function audit(dir, opts = {}) {
+  const staleAs = opts.stale === 'warn' ? 'warn' : 'error';
   const errors = [];
   let generated;
   try {
@@ -80,11 +84,13 @@ export function audit(dir) {
   } catch (e) {
     return { ok: false, errors: [{ rule: 'catalog-invalid', detail: e.message }], warnings: [], checked: [] };
   }
-  if (readFileSync(join(dir, CATALOG_PATH), 'utf8') !== render(generated)) {
-    errors.push({ rule: 'catalog-stale', detail: `${CATALOG_PATH} does not match the plugin folders` });
-  }
   const checked = [];
   const warnings = [];
+  if (readFileSync(join(dir, CATALOG_PATH), 'utf8') !== render(generated)) {
+    const stale = { rule: 'catalog-stale', detail: `${CATALOG_PATH} does not match the plugin folders` };
+    if (staleAs === 'warn') warnings.push({ plugin: 'catalog', ...stale, detail: `${stale.detail}; the catalog sync rebuilds it after merge` });
+    else errors.push(stale);
+  }
   for (const entry of generated.plugins) {
     if (!isFolderEntry(entry)) {
       warnings.push({ plugin: entry.name, rule: 'other-source', detail: `${describeSource(entry.source)}; no receipt to check` });
@@ -132,8 +138,8 @@ function ghRead(repo) {
 function main(argv) {
   const [cmd, dir, flag, value] = argv;
   let r;
-  if (cmd === 'audit' && dir) {
-    r = audit(dir);
+  if (cmd === 'audit' && dir && (flag === undefined || (flag === '--stale' && ['error', 'warn'].includes(value)))) {
+    r = audit(dir, { stale: value });
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return r.ok ? 0 : 1;
   }
@@ -142,7 +148,7 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return 0;
   }
-  process.stderr.write('usage: integrity.mjs audit <catalog-dir> | reclassify <catalog-dir> --catalog core|labs\n');
+  process.stderr.write('usage: integrity.mjs audit <catalog-dir> [--stale error|warn] | reclassify <catalog-dir> --catalog core|labs\n');
   return 2;
 }
 

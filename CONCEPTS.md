@@ -18,6 +18,9 @@ The allowlisted copy of one tagged release of a private plugin repo, holding onl
 ### Internal copy
 A copy of one tagged release of a plugin classified internal, built and receipted the same way as a public bundle, that goes to the org-only catalog marketplace-internal instead of a public catalog. Its privacy check blocks only on secrets and reports the other layers as warnings, because only org members can read that catalog (RWF-007).
 
+### Catalog sync
+The post-merge step that applies catalog entries in a catalog that opts in: publish pull requests add only the plugin folder and its receipt, and after each merge to main the ip-releaser App rebuilds marketplace.json from plugins/ and commits it to main. The opt-in is the presence of the catalog's catalog-sync.yml caller; without it, publish pull requests still write marketplace.json themselves (RWF-008).
+
 ### Privacy check
 The fail-closed scan that a public bundle must pass before it leaves the private repo, looking for secrets, personal data, Client names, internal locators and confidential markers. It reports where a finding is and which kind it is, never the matched text, and it fails when any input it needs is missing or out of date rather than passing on partial evidence.
 

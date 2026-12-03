@@ -271,3 +271,36 @@ test('a row listed under another catalog moves to the catalog that now holds the
     source: { repo: 'Integral-Productivity/marketplace-internal', path: 'plugins/demo', ref: 'main' },
   });
 });
+
+// RWF-008: with catalogFile false, a publish PR adds only plugins/<name>/ (and
+// the expected.json row); the catalog sync rebuilds marketplace.json after merge.
+test('with catalogFile false, apply writes the folder and receipt but leaves marketplace.json as it was', () => {
+  const cat = catalog([{ name: 'demo', source: { source: 'github', repo: 'Integral-Productivity/demo-claude-plugin', ref: 'stable' } }]);
+  const before = read(cat, '.claude-plugin/marketplace.json');
+  const r = apply(cat, plugin(), { ...META, catalogFile: false });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.replaced, true);
+  assert.equal(r.catalogFile, 'skipped');
+  assert.equal(read(cat, '.claude-plugin/marketplace.json'), before);
+  assert.ok(existsSync(join(cat, 'plugins/demo', RECEIPT)));
+});
+
+test('with catalogFile false, a folder the generator cannot list still fails catalog-invalid and is rolled back', () => {
+  const cat = catalog([], { 'plugins/broken/README.md': 'no manifest\n' });
+  const r = apply(cat, plugin(), { ...META, catalogFile: false });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'catalog-invalid');
+  assert.equal(existsSync(join(cat, 'plugins/demo')), false);
+});
+
+test('the CLI flag --catalog-file skip maps to catalogFile false', () => {
+  const cat = catalog();
+  const before = read(cat, '.claude-plugin/marketplace.json');
+  const copy = plugin();
+  const r = spawnSync(process.execPath, [new URL('./publish.mjs', import.meta.url).pathname, 'apply', '--catalog', cat, '--copy', copy,
+    '--source-repo', META.sourceRepo, '--tag', META.tag, '--commit', META.commit, '--tag-time', META.tagTime,
+    '--check-version', META.checkVersion, '--catalog-file', 'skip'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(JSON.parse(r.stdout).catalogFile, 'skipped');
+  assert.equal(read(cat, '.claude-plugin/marketplace.json'), before);
+});
