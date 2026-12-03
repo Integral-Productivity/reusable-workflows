@@ -478,7 +478,7 @@ jobs:
           INTERNAL: ${{ needs.prepare.outputs.catalog-repo == 'marketplace-internal' }}
         run: |
           set -euo pipefail
-          if [ "$INTERNAL" = true ]; then kind=Internal; else kind=Public; fi
+          if [ "$INTERNAL" = true ]; then kind=Internal; catalog_public=false; else kind=Public; catalog_public=true; fi
           publish="$GITHUB_WORKSPACE/rw/scripts/public-bundle/publish.mjs"
           cd catalog
           # actions/checkout leaves the default branch checked out.
@@ -488,12 +488,13 @@ jobs:
             node "$publish" apply --catalog . --copy "$GITHUB_WORKSPACE/bundle" \
               --source-repo "$GITHUB_REPOSITORY" --tag "$TAG" --commit "$COMMIT" \
               --tag-time "$TAG_TIME" --check-version "$CHECK_VERSION" \
-              --catalog-repo "$CATALOG_REPO" > "$RUNNER_TEMP/apply.json" || true
+              --catalog-repo "$CATALOG_REPO" --catalog-public "$catalog_public" > "$RUNNER_TEMP/apply.json" || true
             cat "$RUNNER_TEMP/apply.json"
             [ "$(jq -r .ok "$RUNNER_TEMP/apply.json")" = true ] || { echo "::error::publish.mjs: $(jq -r '.reason + " " + (.detail // "")' "$RUNNER_TEMP/apply.json")" >&2; exit 1; }
             # Issue #77: the copy PR also points deployment/expected.json at the copy.
             case "$(jq -r .expected "$RUNNER_TEMP/apply.json")" in
               updated) echo "deployment/expected.json: $NAME row now points at $CATALOG_REPO/plugins/$NAME@main." ;;
+              added) echo "deployment/expected.json: added a $NAME row for $CATALOG_REPO; its row for the other catalog stays until that entry is removed." ;;
               unchanged) echo "deployment/expected.json: $NAME row already points at the copy." ;;
               no-file) echo "deployment/expected.json: not in this catalog; skipped." ;;
               no-row) echo "::notice::deployment/expected.json has no row for $NAME; skipped. Add one by hand if the catalog checks need it." ;;
