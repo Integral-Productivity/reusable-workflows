@@ -1,0 +1,19 @@
+.github/workflows/reusable-catalog-publish-refresh.yml
+  s_28ca77d35c936d::t_3b0bba465a2c3d 33,48-49,72-74,79-94,96,107,115,126,134,143,148,158-160,165,187-190,192,195,198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e37d15fc06448f3cb06e169a7a9d2d89bc8747c1",
+  "prompts": {},
+  "sessions": {
+    "s_28ca77d35c936d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01707c2-fed5-4d15-8b7b-51cdcf86c7a6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Kraig Parkinson <kraigparkinson@integralproductivity.com>"
+    }
+  }
+}
