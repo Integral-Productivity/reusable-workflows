@@ -17,9 +17,6 @@
 #               since its rows need judgment): nothing is pushed, and the job
 #               comments once per default-branch commit on that pull request.
 #
-# A catalog whose default branch holds `.github/workflows/catalog-sync.yml` is
-# skipped entirely: nothing is listed, merged, pushed or commented.
-#
 # It always merges the repository's default branch, even when a manual run is
 # dispatched from another branch, and only into pull requests that target it.
 # `claude/publish-*` branches are not touched: the publish job rebuilds those
@@ -94,18 +91,6 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          # A catalog with its own catalog-sync workflow keeps its catalog in
-          # step itself; this job stays out of its way. Only a 404 means the
-          # file is absent; any other error stops the run rather than guessing.
-          sync=".github/workflows/catalog-sync.yml"
-          if probe="$(gh api "repos/${REPO}/contents/${sync}?ref=${DEFAULT_BRANCH}" --silent 2>&1)"; then
-            echo "count=0" >> "$GITHUB_OUTPUT"
-            echo "Skipped: ${sync} exists on ${DEFAULT_BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          elif ! grep -q 'HTTP 404' <<< "$probe"; then
-            echo "::error::Could not check for ${sync} on ${DEFAULT_BRANCH}: ${probe}" >&2
-            exit 1
-          fi
           gh pr list --repo "$REPO" --state open --base "$DEFAULT_BRANCH" --limit 200 --json number,headRefName,isCrossRepository \
             --jq '.[] | select(.isCrossRepository | not) | select(.headRefName | startswith("publish/")) | "\(.number) \(.headRefName)"' \
             > "$RUNNER_TEMP/prs.txt"
