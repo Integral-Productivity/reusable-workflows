@@ -141,3 +141,33 @@ test('reclassify removes when the file is gone, but never on a read failure', ()
     unreadable: [{ plugin: 'demo-two', sourceRepo: 'Integral-Productivity/demo-two-claude-plugin' }],
   });
 });
+
+// RWF-008: in a catalog with the post-merge sync, a pull request does not carry
+// marketplace.json, so a stale file is a warning there; the sync fixes main.
+test('with stale warn, a folder with no catalog entry is a warning, not an error', () => {
+  const cat = published();
+  const path = join(cat, '.claude-plugin/marketplace.json');
+  const m = JSON.parse(readFileSync(path, 'utf8'));
+  m.plugins = m.plugins.filter((e) => e.name !== 'demo-two');
+  writeFileSync(path, `${JSON.stringify(m, null, 2)}\n`);
+  const r = audit(cat, { stale: 'warn' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.errors, []);
+  assert.ok(r.warnings.some((w) => w.rule === 'catalog-stale'));
+  assert.ok(r.checked.includes('demo-two'), 'the new folder is still audited');
+});
+
+test('with stale warn, a bad folder still fails catalog-invalid', () => {
+  const cat = published();
+  writeFileSync(join(cat, 'plugins/demo/.claude-plugin/plugin.json'), '{not json');
+  assert.equal(audit(cat, { stale: 'warn' }).ok, false);
+});
+
+test('the CLI accepts --stale warn', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const cat = published();
+  rmSync(join(cat, 'plugins/demo-two'), { recursive: true });
+  const cli = new URL('./integrity.mjs', import.meta.url).pathname;
+  assert.equal(spawnSync(process.execPath, [cli, 'audit', cat], { encoding: 'utf8' }).status, 1);
+  assert.equal(spawnSync(process.execPath, [cli, 'audit', cat, '--stale', 'warn'], { encoding: 'utf8' }).status, 0);
+});

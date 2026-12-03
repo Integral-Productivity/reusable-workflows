@@ -36,6 +36,12 @@
 #       secrets:
 #         OP_RELEASER_PUBLIC_TOKEN: ${{ secrets.OP_RELEASER_PUBLIC_TOKEN }}
 #
+# A catalog that runs reusable-catalog-sync.yml (RWF-008) passes
+# `catalog-sync: true`. Its publish pull requests do not carry marketplace.json,
+# and the sync rebuilds it on main after merge, so on pull requests and pushes a
+# stale file is a warning. Give that caller a schedule: scheduled and manual
+# runs still fail on a stale file, which catches a sync that stopped working.
+#
 # Jobs
 # ----
 #   audit        every event. Read only. Fails on any error from integrity.mjs
@@ -64,6 +70,11 @@ on:
         description: 'Which catalog this is: core (marketplace), labs (marketplace-labs-public), or private (marketplace-internal, marketplace-labs).'
         type: string
         required: true
+      catalog-sync:
+        description: 'true when the catalog runs reusable-catalog-sync.yml (RWF-008): on pull requests and pushes a stale marketplace.json only warns; scheduled and manual runs still fail on it.'
+        type: boolean
+        required: false
+        default: false
     secrets:
       OP_RELEASER_PUBLIC_TOKEN:
         description: 'Scoped 1Password token, read-only on the vault that holds only the ip-releaser PEM.'
@@ -110,9 +121,11 @@ jobs:
           node-version: '22'
 
       - name: Audit the catalog
+        env:
+          STALE: ${{ (inputs.catalog-sync && (github.event_name == 'pull_request' || github.event_name == 'push')) && 'warn' || 'error' }}
         run: |
           set -uo pipefail
-          node rw/scripts/public-bundle/integrity.mjs audit catalog > "$RUNNER_TEMP/audit.json"
+          node rw/scripts/public-bundle/integrity.mjs audit catalog --stale "$STALE" > "$RUNNER_TEMP/audit.json"
           status=$?
           {
             echo "## Catalog integrity"
