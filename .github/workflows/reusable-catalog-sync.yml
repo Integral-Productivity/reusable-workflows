@@ -67,6 +67,16 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Refuse events other than push and workflow_dispatch
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            push|workflow_dispatch) ;;
+            *) echo "::error::catalog sync runs only on push or workflow_dispatch, not on ${EVENT}. It pushes to the default branch with the App token." >&2; exit 1 ;;
+          esac
+
       - name: Verify release credentials are configured
         env:
           CLIENT_ID: ${{ vars.IP_RELEASER_APP_CLIENT_ID }}
