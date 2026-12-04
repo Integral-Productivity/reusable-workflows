@@ -8,7 +8,16 @@
 # rules are in scripts/public-bundle/integrity.mjs.
 #
 # Entries with another source (the `github` entries in marketplace-labs-public)
-# have no receipt. They only warn, and never fail the check.
+# have no receipt. They only warn, and never fail the check, unless the caller
+# sets `sourcing` (RWF-009). Then every entry, folder or cross-repo, must come
+# from the allowed kind of source:
+#   first-party-public  Integral-Productivity repos that are public (marketplace-labs)
+#   first-party         Integral-Productivity repos (marketplace-internal)
+#   third-party         repos outside Integral-Productivity (marketplace-partners-internal)
+# A folder counts as its receipt's source repo. first-party-public reads repo
+# visibility with the caller's GITHUB_TOKEN; a repo it cannot read fails.
+# `cross-repo-public: warn|error` also flags cross-repo entries whose repo is
+# not public, because the claude.ai account skips them (marketplace-internal).
 #
 # The private catalogs (marketplace-internal, marketplace-labs) call it with
 # `catalog: private`. Their cross-repo entries only warn. Every `./plugins/`
@@ -75,6 +84,16 @@ on:
         type: boolean
         required: false
         default: false
+      sourcing:
+        description: 'Which sources this catalog may serve (RWF-009): first-party-public (marketplace-labs), first-party (marketplace-internal), third-party (marketplace-partners-internal). Empty: no sourcing rule.'
+        type: string
+        required: false
+        default: ''
+      cross-repo-public:
+        description: 'warn or error when a cross-repo entry points at a repo that is not public: the claude.ai account skips those (RWF-009). Empty: no check.'
+        type: string
+        required: false
+        default: ''
     secrets:
       OP_RELEASER_PUBLIC_TOKEN:
         description: 'Scoped 1Password token, read-only on the vault that holds only the ip-releaser PEM.'
@@ -96,10 +115,20 @@ jobs:
       - name: Check the catalog input
         env:
           CATALOG: ${{ inputs.catalog }}
+          SOURCING: ${{ inputs.sourcing }}
+          CROSS_REPO_PUBLIC: ${{ inputs.cross-repo-public }}
         run: |
+          case "$CROSS_REPO_PUBLIC" in
+            ''|warn|error) ;;
+            *) echo "::error::cross-repo-public must be warn, error or empty, not '$CROSS_REPO_PUBLIC'." >&2; exit 1 ;;
+          esac
           case "$CATALOG" in
             core|labs|private) ;;
             *) echo "::error::catalog must be core, labs or private, not '$CATALOG'." >&2; exit 1 ;;
+          esac
+          case "$SOURCING" in
+            ''|first-party-public|first-party|third-party) ;;
+            *) echo "::error::sourcing must be first-party-public, first-party, third-party or empty, not '$SOURCING'." >&2; exit 1 ;;
           esac
 
       - name: Checkout the catalog
@@ -123,9 +152,17 @@ jobs:
       - name: Audit the catalog
         env:
           STALE: ${{ (inputs.catalog-sync && (github.event_name == 'pull_request' || github.event_name == 'push')) && 'warn' || 'error' }}
+          SOURCING: ${{ inputs.sourcing }}
+          CROSS_REPO_PUBLIC: ${{ inputs.cross-repo-public }}
+          # The caller's own token. It reads public repos only, which is all
+          # first-party-public needs: any repo it cannot see is not public.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          node rw/scripts/public-bundle/integrity.mjs audit catalog --stale "$STALE" > "$RUNNER_TEMP/audit.json"
+          sourcing=()
+          if [ -n "$SOURCING" ]; then sourcing=(--sourcing "$SOURCING"); fi
+          if [ -n "$CROSS_REPO_PUBLIC" ]; then sourcing+=(--cross-repo-public "$CROSS_REPO_PUBLIC"); fi
+          node rw/scripts/public-bundle/integrity.mjs audit catalog --stale "$STALE" "${sourcing[@]}" > "$RUNNER_TEMP/audit.json"
           status=$?
           {
             echo "## Catalog integrity"
